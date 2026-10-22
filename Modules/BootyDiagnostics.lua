@@ -372,12 +372,19 @@ function Diagnostics.Create(parent,options)
             local top=42+note:GetHeight();local profile=self.mode=="Profile Booty"
             choices:ClearAllPoints();choices:SetPoint("TOPLEFT",canvas,"TOPLEFT",0,-top);choices:SetWidth(available)
             local selectionFlow={all,none}
-            if profile then for _,cell in ipairs(self.checks) do if cell.product then table.insert(selectionFlow,cell) end end;choices:Show();top=top+UI.LayoutFlow(choices,selectionFlow,8,4,width,6)+8 else choices:Hide() end
+            if profile then
+                for _,cell in ipairs(self.checks) do if cell.product then table.insert(selectionFlow,cell) end end
+                choices:Show()
+                local selectionHeight=UI.LayoutFlow(choices,selectionFlow,8,4,width,6)+4
+                choices:SetHeight(selectionHeight);top=top+selectionHeight+4
+            else choices:Hide() end
             controls:ClearAllPoints();controls:SetPoint("TOPLEFT",canvas,"TOPLEFT",0,-top);controls:SetWidth(available)
             local flow=profile and {start,update,export} or {capture,cancel,baseline,current,compare}
             for _,button in ipairs({start,update,export,capture,cancel,baseline,current,compare}) do button:Hide() end
             for _,button in ipairs(flow) do button:Show() end
-            top=top+UI.LayoutFlow(controls,flow,8,4,width,6)+8
+            -- Native scroll rendering needs nonempty bounds on intermediate frames.
+            local controlHeight=UI.LayoutFlow(controls,flow,8,4,width,6)+4
+            controls:SetHeight(controlHeight);top=top+controlHeight+4
             status:ClearAllPoints();status:SetPoint("TOPLEFT",canvas,"TOPLEFT",8,-top);status:SetWidth(width);status:SetHeight(math.max(22,UI.MeasureTextHeight(status,width)))
             top=top+status:GetHeight()+8;self.lastTableWidth,self.lastTableTop=width,top
             return self:BindRows(width,top)

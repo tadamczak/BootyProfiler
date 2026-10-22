@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.2 — 2026-10-22
+
+- Keep addon selection, Start/Stop and database measurement controls visible in the scrollable Booty Diagnostics views.
+
 ## 1.1.0-dev.1 — 2026-10-22
 
 - Add Booty Diagnostics with selected-addon timing, per-addon summaries and explicit operation coverage.
