@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.3 — 2026-10-22
+
+- Add on-demand estimated saved Lua sizes for whole databases and collections, with B/KB/MB comparison; old reports retain their counts without inventing byte totals.
+
 ## 1.1.0-dev.2 — 2026-10-22
 
 - Keep addon selection, Start/Stop and database measurement controls visible in the scrollable Booty Diagnostics views.

@@ -1,4 +1,4 @@
--- Counts current database collections only on request. No frames, file reads,
+-- Measures current database collections only on request. No frames, file reads,
 -- heap inspection, source initialization or source-data copies belong here.
 local P = BootyProfiler
 local Statistics = {}
@@ -71,6 +71,70 @@ local function SetProblem(product, state, detail)
     product.state, product.detail = state, CopyText(detail, nil, 512)
 end
 
+-- Compact Lua literal payload: { [scalar-key]=value, ... }, without whitespace,
+-- global assignment, comments or file headers. Shared tables repeat by value;
+-- cycles/unsupported values have no representable estimate. Strings are scanned
+-- in bounded chunks rather than allocating a serialized copy of the database.
+local SIZE_MODEL = "compact-lua-v1"
+local function SizeFailure(job, state, detail)
+    job.state, job.detail, job.bytes = state, detail, nil
+    job.stack, job.active, job.strings = nil, nil, nil
+    return true
+end
+local function SizeScalar(job, value)
+    local kind = type(value)
+    if kind == "string" then
+        job.bytes = job.bytes + 2
+        table.insert(job.strings, {value = value, position = 1})
+    elseif kind == "boolean" then job.bytes = job.bytes + (value and 4 or 5)
+    elseif kind == "number" and value == value and value > -1e300 and value < 1e300 then
+        job.bytes = job.bytes + string.len(string.format("%.17g", value))
+    else return false end
+    return true
+end
+local function NewSizeJob(source, depthLimit)
+    return {bytes = 2, state = "pending", depthLimit = depthLimit, strings = {}, active = {[source] = true},
+        stack = {{source = source}}}
+end
+local function StepSize(job)
+    local pending = job.strings[table.getn(job.strings)]
+    if pending then
+        local last = math.min(string.len(pending.value), pending.position + 63)
+        for index = pending.position, last do
+            local byte = string.byte(pending.value, index)
+            if byte == 34 or byte == 92 or byte == 10 or byte == 13 or byte == 9 then job.bytes = job.bytes + 2
+            elseif byte < 32 or byte == 127 then job.bytes = job.bytes + 4
+            else job.bytes = job.bytes + 1 end
+        end
+        pending.position = last + 1
+        if last == string.len(pending.value) then table.remove(job.strings) end
+        return false
+    end
+    local depth = table.getn(job.stack)
+    local frame = job.stack[depth]
+    if getmetatable(frame.source) ~= nil then return SizeFailure(job, "unavailable", "A table has a metatable; no plain saved-data estimate.") end
+    local ok, key, value = pcall(next, frame.source, frame.cursor)
+    if not ok then return SizeFailure(job, "changed", "A table changed during size measurement.") end
+    if key == nil then
+        if frame.owner and rawget(frame.owner, frame.key) ~= frame.source then
+            return SizeFailure(job, "changed", "A nested table was replaced during size measurement.")
+        end
+        job.active[frame.source] = nil;table.remove(job.stack)
+        if depth == 1 then job.state = "complete";job.stack, job.active, job.strings = nil, nil, nil;return true end
+        return false
+    end
+    frame.cursor = key
+    job.bytes = job.bytes + 4 -- brackets, equals and trailing comma
+    if not SizeScalar(job, key) then return SizeFailure(job, "unavailable", "A table key cannot be represented as a saved Lua literal.") end
+    if type(value) == "table" then
+        if job.active[value] then return SizeFailure(job, "unavailable", "Cyclic data cannot be represented as a saved Lua literal.") end
+        if depth >= job.depthLimit then return SizeFailure(job, "partial", "Size depth limit reached.") end
+        job.bytes = job.bytes + 2;job.active[value] = true
+        table.insert(job.stack, {source = value, owner = frame.source, key = key})
+    elseif not SizeScalar(job, value) then return SizeFailure(job, "unavailable", "A value cannot be represented as a saved Lua literal.") end
+    return false
+end
+
 local recordStates = {complete = true, partial = true, changed = true, unavailable = true}
 local function SafeNumber(value, integer)
     return type(value) == "number" and value == value and value >= 0 and value <= 9007199254740000
@@ -97,6 +161,12 @@ local function OptionalNumber(record, key, integer)
     local value = rawget(record, key)
     return value == nil or SafeNumber(value, integer)
 end
+local function SizeFields(record)
+    local state, bytes = rawget(record, "sizeState"), rawget(record, "estimatedBytes")
+    if state == nil then return bytes == nil and rawget(record, "sizeModel") == nil and rawget(record, "sizeDetail") == nil end
+    if not recordStates[state] or not Identifier(rawget(record, "sizeModel"), 80) or not Text(rawget(record, "sizeDetail"), 512, true) then return false end
+    return state == "complete" and SafeNumber(bytes, true) or state ~= "complete" and bytes == nil
+end
 -- Validate only the bounded report schema, never walk user database payloads.
 -- Returned references remain the original durable aggregates, not copies.
 local function StoredSnapshots(saved)
@@ -115,7 +185,7 @@ local function StoredSnapshots(saved)
             or reportIDs[rawget(report, "id")] or not Text(rawget(report, "label"), 256)
             or not Text(rawget(report, "capturedDate"), 160, true) or not Text(rawget(report, "consistency"), 256, true)
             or (rawget(report, "state") ~= "complete" and rawget(report, "state") ~= "partial")
-            or not OptionalNumber(report, "ordinal", true) or not OptionalNumber(report, "visited", true)
+            or not OptionalNumber(report, "ordinal", true) or not OptionalNumber(report, "visited", true) or not OptionalNumber(report, "sizeVisited", true)
             or not OptionalNumber(report, "startedAt") or not OptionalNumber(report, "endedAt") or not OptionalNumber(report, "duration") then
             return nil, prefix .. "invalid or duplicate measurement."
         end
@@ -128,7 +198,7 @@ local function StoredSnapshots(saved)
             local product = rawget(products, productIndex)
             if not Plain(product) or not Identifier(rawget(product, "id"), 80) or productIDs[rawget(product, "id")]
                 or not Text(rawget(product, "name"), 160) or not Text(rawget(product, "version"), 160, true)
-                or not Text(rawget(product, "detail"), 512, true) or not recordStates[rawget(product, "state")] then
+                or not Text(rawget(product, "detail"), 512, true) or not recordStates[rawget(product, "state")] or not SizeFields(product) then
                 return nil, prefix .. "invalid or duplicate product."
             end
             productIDs[rawget(product, "id")] = true
@@ -141,7 +211,7 @@ local function StoredSnapshots(saved)
                 if not Plain(category) or not Identifier(rawget(category, "id"), 224) or categoryIDs[rawget(category, "id")]
                     or not Text(rawget(category, "label"), 160) or not Text(rawget(category, "unit"), 160)
                     or not Text(rawget(category, "detail"), 512, true) or not recordStates[rawget(category, "state")]
-                    or not OptionalNumber(category, "scalarFields", true)
+                    or not OptionalNumber(category, "scalarFields", true) or not SizeFields(category)
                     or (rawget(category, "entries") == nil and rawget(category, "state") ~= "unavailable")
                     or (rawget(category, "entries") ~= nil and not SafeNumber(rawget(category, "entries"), true)) then
                     return nil, prefix .. "invalid or duplicate collection/count."
@@ -162,7 +232,9 @@ function Statistics.New(options)
         now = options.now or time, stamp = options.stamp or (type(date) == "function" and function() return date("%Y-%m-%d %H:%M:%S") end),
         budget = Whole(options.budget, 250, 1, 10000), maxSnapshots = Whole(options.maxSnapshots, 8, 1, 8),
         maxProducts = Whole(options.maxProducts, 32, 1, 32), maxCollections = Whole(options.maxCollections, 64, 2, 64),
-        maxEntries = Whole(options.maxEntries, 500000, 1, 10000000), running = false }
+        maxEntries = Whole(options.maxEntries, 500000, 1, 10000000),
+        maxSizeWork = Whole(options.maxSizeWork, 2000000, 1, 10000000),
+        maxSizeDepth = Whole(options.maxSizeDepth, 64, 1, 128), running = false }
     function self:GetSnapshots()
         local snapshots, failure = StoredSnapshots(rawget(self.store, "databaseStatistics"))
         if not snapshots then
@@ -174,7 +246,7 @@ function Statistics.New(options)
         return snapshots
     end
     function self:GetProgress()
-        return {running = self.running, visited = self.visited or 0, products = self.productIndex or 0,
+        return {running = self.running, visited = self.visited or 0, sizeVisited = self.sizeVisited or 0, products = self.productIndex or 0,
             totalProducts = self.descriptors and table.getn(self.descriptors) or self.result and table.getn(self.result.products) or 0,
             current = self.current and self.current.product.name, cancelled = self.cancelled == true, error = self.error}
     end
@@ -198,7 +270,7 @@ function Statistics.New(options)
             else return false, "Database catalogue contains an invalid or duplicate product." end
         end
         if table.getn(descriptors) == 0 then return false, "No Booty databases are available in the catalogue." end
-        self.descriptors, self.productIndex, self.visited = descriptors, 0, 0
+        self.descriptors, self.productIndex, self.visited, self.sizeVisited = descriptors, 0, 0, 0
         self.running, self.cancelled, self.error, self.current, self.result = true, false, nil, nil, nil
         self.pending = {schema = 1, label = CopyText(label), startedAt = ReadClock(self.now), capturedDate = ReadStamp(self.stamp),
             state = "complete", consistency = "Observed during the measurement interval; not an atomic database copy.",
@@ -210,10 +282,13 @@ function Statistics.New(options)
         current.product.categories[table.getn(current.product.categories) + 1] = category
         if source == nil and emptyWhenMissing then
             category.state = "complete"
+            category.sizeState, category.estimatedBytes, category.sizeModel = "complete", 0, SIZE_MODEL
         elseif type(source) ~= "table" then
             category.entries, category.state, category.detail = nil, "unavailable", "Collection is not present as a table."
+            category.sizeState, category.sizeModel, category.sizeDetail = "unavailable", SIZE_MODEL, category.detail
         else
             current.jobs[table.getn(current.jobs) + 1] = {source = source, path = path, category = category, valueType = valueType}
+            current.sizeJobs[table.getn(current.sizeJobs) + 1] = {source = source, path = path, target = category}
         end
         return category
     end
@@ -225,10 +300,15 @@ function Statistics.New(options)
             state = "complete", categories = {}}
         self.pending.products[table.getn(self.pending.products) + 1] = product
         local database, failure = ReadDatabase(self, descriptor)
-        if not database then SetProblem(product, "unavailable", failure); return true end
+        if not database then
+            SetProblem(product, "unavailable", failure)
+            product.sizeState, product.sizeModel, product.sizeDetail = "unavailable", SIZE_MODEL, failure
+            return true
+        end
         local revision, revisionOK = Revision(descriptor)
         local current = {descriptor = descriptor, product = product, database = database, revision = revision,
-            jobs = {}, jobIndex = 1, phase = "root", rootCount = 0, rootScalarCount = 0}
+            jobs = {}, jobIndex = 1, sizeJobs = {{source = database, target = product}}, sizeIndex = 1,
+            phase = "root", rootCount = 0, rootScalarCount = 0}
         self.current = current
         if not revisionOK then SetProblem(product, "partial", "Database revision could not be read.") end
         local metadata = descriptor.statistics
@@ -261,13 +341,17 @@ function Statistics.New(options)
         if database ~= current.database or not revisionOK or revision ~= current.revision then
             SetProblem(product, "changed", failure or "Database identity or revision changed during measurement.")
             for _, category in ipairs(product.categories) do if category.state == "complete" then category.state = "changed" end end
+            for _, item in ipairs(current.sizeJobs) do
+                item.target.sizeState, item.target.estimatedBytes, item.target.sizeModel, item.target.sizeDetail = "changed", nil, SIZE_MODEL, product.detail
+            end
         elseif product.state == "complete" and HasProblem(product) then SetProblem(product, "partial", "Some collections could not be measured completely.") end
         if product.state ~= "complete" then self.pending.state = "partial" end
+        for _, item in ipairs(current.sizeJobs) do if item.target.sizeState ~= "complete" then self.pending.state = "partial" end end
         self.current = nil
     end
     local function Complete()
         local report = self.pending
-        report.endedAt, report.visited = ReadClock(self.now), self.visited
+        report.endedAt, report.visited, report.sizeVisited = ReadClock(self.now), self.visited, self.sizeVisited
         if report.startedAt and report.endedAt and report.endedAt >= report.startedAt then report.duration = report.endedAt - report.startedAt end
         local saved = self.store.databaseStatistics
         local _, storageFailure = StoredSnapshots(saved)
@@ -295,6 +379,9 @@ function Statistics.New(options)
             local current = self.current
             SetProblem(current.product, "partial", "Measurement work limit reached.")
             for _, category in ipairs(current.product.categories) do if category.state == "pending" then category.state, category.detail = "partial", "Measurement work limit reached." end end
+            for _, item in ipairs(current.sizeJobs) do if not item.target.sizeState then
+                item.target.sizeState, item.target.sizeModel, item.target.sizeDetail = "partial", SIZE_MODEL, "Measurement work limit reached."
+            end end
             EndProduct()
         end
         while self.productIndex < table.getn(self.descriptors) do
@@ -310,8 +397,8 @@ function Statistics.New(options)
         if not self.running then return true, self.result, self.error end
         local budget = Whole(requestedBudget, self.budget, 1, 10000)
         for work = 1, budget do
-            if self.visited >= self.maxEntries then
-                if self.current and self.current.phase == "jobs" and not self.current.jobs[self.current.jobIndex] then EndProduct() end
+            if self.current and self.current.phase == "jobs" and not self.current.jobs[self.current.jobIndex] then self.current.phase = "size" end
+            if self.visited >= self.maxEntries and not (self.current and self.current.phase == "size") then
                 if not self.current and self.productIndex >= table.getn(self.descriptors) then return Complete() end
                 return Truncate()
             end
@@ -344,9 +431,31 @@ function Statistics.New(options)
                             entries = current.rootCount, scalarFields = current.rootScalarCount,
                             state = current.product.state == "changed" and "changed" or "complete"})
                     end
+                elseif current.phase == "size" then
+                    local item = current.sizeJobs[current.sizeIndex]
+                    if not item then EndProduct()
+                    else
+                        local target, done = item.target, false
+                        if self.sizeVisited >= self.maxSizeWork then
+                            target.sizeState, target.sizeModel, target.sizeDetail = "partial", SIZE_MODEL, "Size work limit reached."
+                            done = true
+                        elseif item.path and Path(current.database, item.path) ~= item.source then
+                            target.sizeState, target.sizeModel, target.sizeDetail = "changed", SIZE_MODEL, "Collection was replaced during measurement."
+                            done = true
+                        else
+                            current.sizeJob = current.sizeJob or NewSizeJob(item.source, self.maxSizeDepth)
+                            self.sizeVisited = self.sizeVisited + 1
+                            done = StepSize(current.sizeJob)
+                            if done then
+                                local job = current.sizeJob
+                                target.sizeState, target.estimatedBytes, target.sizeDetail, target.sizeModel = job.state, job.bytes, job.detail, SIZE_MODEL
+                            end
+                        end
+                        if done then current.sizeJob = nil;current.sizeIndex = current.sizeIndex + 1 end
+                    end
                 else
                     local job = current.jobs[current.jobIndex]
-                    if not job then EndProduct()
+                    if not job then current.phase = "size"
                     else
                         ok, key, value = pcall(next, job.source, job.cursor)
                         self.visited = self.visited + 1
@@ -383,8 +492,26 @@ function Statistics.New(options)
         end end
         table.sort(order)
         local rows = {}
+        local function AddSize(id, name, categoryID, label, left, right, first, last)
+            local row = {addonId = id, addonName = name, categoryId = "estimate:" .. categoryID,
+                label = label .. " — estimated Lua size", unit = "Bytes", metric = "estimatedBytes",
+                beforeState = left and left.sizeState or "not measured", afterState = right and right.sizeState or "not measured"}
+            row.before = left and left.sizeState == "complete" and left.estimatedBytes or nil
+            row.after = right and right.sizeState == "complete" and right.estimatedBytes or nil
+            if not first then row.state = "added"
+            elseif not last then row.state = "removed"
+            elseif first.state == "unavailable" or last.state == "unavailable" then row.state = "unavailable"
+            elseif not left then row.state = "added"
+            elseif not right then row.state = "removed"
+            elseif row.beforeState ~= "complete" or row.afterState ~= "complete" then
+                row.state = (row.beforeState == "not measured" or row.afterState == "not measured") and "not measured" or "unavailable"
+            elseif left.sizeModel ~= right.sizeModel then row.state = "model changed"
+            else row.state, row.delta = "comparable", row.after - row.before end
+            rows[table.getn(rows) + 1] = row
+        end
         for _, id in ipairs(order) do
             local first, last = products[id][1], products[id][2]
+            AddSize(id, (last or first).name, "total", "Total database", first, last, first, last)
             local categories, categoryOrder = {}, {}
             for position, product in ipairs({first or false, last or false}) do if product then for _, category in ipairs(product.categories or {}) do
                 if not categories[category.id] then categories[category.id] = {}; table.insert(categoryOrder, category.id) end
@@ -408,6 +535,9 @@ function Statistics.New(options)
                 elseif left.unit ~= right.unit then row.state = "unit changed"
                 else row.state, row.delta = "comparable", right.entries - left.entries end
                 rows[table.getn(rows) + 1] = row
+                if categoryID ~= "root:fields" and categoryID ~= "database" then
+                    AddSize(id, (last or first).name, categoryID, row.label, left, right, first, last)
+                end
             end
         end
         return rows

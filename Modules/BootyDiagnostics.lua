@@ -8,6 +8,13 @@ P.cancelDatabaseMeasurement=Diagnostics.CancelAll
 local function Time(value) return type(value)=="number" and string.format("%.3f ms",value*1000) or "Unavailable" end
 local function Count(value) return type(value)=="number" and tostring(value) or "Unavailable" end
 local function Signed(value) return type(value)=="number" and (value>0 and "+" or "")..tostring(value) or "Unavailable" end
+local function EstimatedSize(value,signed)
+    if type(value)~="number" then return "Not measured" end
+    local amount,unit=value,"B"
+    if math.abs(value)>=1048576 then amount,unit=value/1048576,"MB"
+    elseif math.abs(value)>=1024 then amount,unit=value/1024,"KB" end
+    return "~ "..(signed and value>0 and "+" or "")..string.format(unit=="B" and "%.0f %s" or "%.2f %s",amount,unit)
+end
 local function Label(parent,text)
     local label=UI.CreateLabel(parent,nil,"OVERLAY","GameFontHighlightSmall")
     label:SetText(text or "");label:SetJustifyH("LEFT");label:SetJustifyV("MIDDLE")
@@ -203,12 +210,18 @@ function Diagnostics.Create(parent,options)
             if failure then self.notice=failure end
             for _,row in ipairs(compared and (compared.rows or compared) or {}) do
                 table.insert(self.entries,{key=(row.productId or row.addonId or row.addon or "")..":"..(row.categoryId or row.category or ""),
-                    values={(row.productName or row.addonName or row.addon or row.productId or "").." / "..(row.label or row.categoryName or row.category or row.name or "").." ("..(row.unit or "Entries")..")",row.before,row.after,row.delta,row.status or row.state or "Measured"}})
+                    metric=row.metric,values={(row.productName or row.addonName or row.addon or row.productId or "").." / "..(row.label or row.categoryName or row.category or row.name or "").." ("..(row.unit or "Entries")..")",row.before,row.after,row.delta,row.status or row.state or "Measured"}})
             end
         elseif snapshot then
             for _,product in ipairs(snapshot.products or {}) do
+                table.insert(self.entries,{key=product.id..":estimate:total",metric="estimatedBytes",detail=product.sizeDetail,
+                    values={product.name.." / Total database — estimated Lua size",nil,product.estimatedBytes,nil,product.sizeState or "not measured"}})
                 for _,category in ipairs(product.categories or {}) do
                     table.insert(self.entries,{key=product.id..":"..category.id,values={product.name.." / "..category.label.." ("..(category.unit or "Entries")..")",nil,category.entries,nil,category.state or product.state or "Measured"}})
+                    if category.id~="root:fields" then
+                        table.insert(self.entries,{key=product.id..":estimate:"..category.id,metric="estimatedBytes",detail=category.sizeDetail,
+                            values={product.name.." / "..category.label.." — estimated Lua size",nil,category.estimatedBytes,nil,category.sizeState or "not measured"}})
+                    end
                 end
                 if table.getn(product.categories or {})==0 then table.insert(self.entries,{key=product.id,values={product.name,nil,nil,nil,product.state or "Unavailable"}}) end
             end
@@ -233,7 +246,8 @@ function Diagnostics.Create(parent,options)
         for column=1,table.getn(columns) do
             local value=entry.values[column];local text
             if column==1 then text=(entry.group and (self.expanded[entry.productId] and "- " or "+ ") or profile and "    " or "")..(value or "Unavailable")
-            elseif not profile and column==5 then text=value or "Unavailable"
+            elseif not profile and column==5 then text=entry.metric=="estimatedBytes" and (value=="complete" or value=="comparable") and "Estimated" or value or "Unavailable"
+            elseif not profile and entry.metric=="estimatedBytes" then text=EstimatedSize(value,column==4)
             elseif profile and column>=3 then text=entry.group and column==4 and "—" or Time(value)
             elseif not profile and column==4 then text=Signed(value) else text=Count(value) end
             if narrow and column>1 then text=columns[column]..": "..text end
@@ -277,6 +291,9 @@ function Diagnostics.Create(parent,options)
                 else label:Hide() end
             end
             self:PaintRow(row,entry,columns,narrow);row:Show();top=top+rowHeight
+            if not profile then UI.AttachTooltip(row,entry.values[1],entry.detail or (entry.metric=="estimatedBytes"
+                and "Estimated compact Lua payload, not disk usage or RAM. Collection sizes overlap; use Total database for the whole addon. Old reports may have no size measurement."
+                or "Direct collection entries observed during the requested measurement.")) end
         end
         for index=shown+1,table.getn(self.rows) do self.rows[index]:Hide() end
         if shown==0 then status:SetText(self.notice or (profile and "Select addons and press Start to record operations." or "No measurements. Press Take measurement.")) end
@@ -301,7 +318,7 @@ function Diagnostics.Create(parent,options)
         local metadata=session and session.profileMetadata
         local message=profile and (recording and session and "Recording selected operations. " or session and "Stopped. " or "Ready. ") or "Current in-game collection entries; no RAM or disk-size readings. "
         if profile and metadata then message=message..(metadata.clock or "Clock unavailable")..(metadata.partial and " | Partial coverage" or " | Registered operations only") end
-        if self.databaseBusy then message="Counting database entries in bounded batches..." end
+        if self.databaseBusy then message="Measuring entries and estimated Lua size in bounded batches..." end
         status:SetText(self.notice or message)
     end
     function view:Start()
@@ -352,7 +369,7 @@ function Diagnostics.Create(parent,options)
         self.mode=mode;self.sortColumn=1;self.descending=false;self.page=1;self.notice=nil
         heading:SetText(mode)
         note:SetText(mode=="Profile Booty" and "Select addons, then Start and Stop. Self time excludes nested selected entry points; inclusive times overlap. Registered Lua work only."
-            or "On-demand counts of saved-data collections currently loaded in the game. Reports contain counts only; up to 8 measurements are retained.")
+            or "On-demand record counts and estimated saved Lua size (~ B/KB/MB). Not disk usage or RAM. Collections overlap; use Total database for addon totals. Up to 8 reports are retained.")
         if mode=="Profile Booty" then self:RefreshCatalog();self:BuildProfile() else self:BuildDatabase() end
         self:RefreshControls()
     end
