@@ -31,7 +31,7 @@ function Diagnostics.Create(parent,options)
     options=options or {};serial=serial+1
     local frame=UI.CreateContainer(nil,parent);frame:SetAllPoints(parent);frame:Hide()
     local canvas=UI.CreateResponsiveCanvas(frame,"BootyDiagnosticsBody"..serial)
-    local view={frame=frame,canvas=canvas,rows={},entries={},checks={},selection={},expanded={},page=1,mode="Profile Booty",sortColumn=1,descending=false}
+    local view={frame=frame,canvas=canvas,rows={},entries={},checks={},selection={},expanded={},databaseExpanded={},page=1,mode="Profile Booty",sortColumn=1,descending=false}
     table.insert(views,view)
     local catalog=P.Core.DiagnosticsCatalog
     local heading=UI.CreateHeading(canvas,"Profile Booty",2,"gold")
@@ -40,6 +40,7 @@ function Diagnostics.Create(parent,options)
     local controls=UI.CreateContainer(nil,canvas)
     local choices=UI.CreateContainer(nil,canvas)
     local status=Label(canvas,"");if status.SetWordWrap then status:SetWordWrap(true) end
+    local summaryHeading=UI.CreateHeading(canvas,"Database sizes",3,"gold");summaryHeading:Hide()
     local start=Button(controls,"Start",108,"start")
     local update=Button(controls,"Update ranking",150,"refresh")
     local export=Button(controls,"Export",100,"save")
@@ -54,7 +55,7 @@ function Diagnostics.Create(parent,options)
     local nextPage=Button(canvas,"Next",84,"chevron_right")
     local pageLabel=Label(canvas,"")
     view.controls={start=start,update=update,export=export,capture=capture,cancel=cancel,compare=compare,baseline=baseline,current=current,all=all,none=none}
-    view.heading,view.status,view.note=heading,status,note
+    view.heading,view.status,view.note,view.summaryHeading=heading,status,note,summaryHeading
     local profileColumns={"Addon / operation","Calls","Self","Inclusive","Average self","Peak self"}
     local databaseColumns={"Addon / collection","Baseline","Measurement","Change","Status"}
     local headers={}
@@ -145,6 +146,7 @@ function Diagnostics.Create(parent,options)
     end
     baseline:SetScript("OnClick",function() OpenSnapshots(baseline,"baselineId") end)
     current:SetScript("OnClick",function() OpenSnapshots(current,"currentId") end)
+    local function Expansion(entry) return entry.databaseGroup and view.databaseExpanded or view.expanded end
     function view:Sort()
         local column,descending=self.sortColumn,self.descending
         local function Less(a,b)
@@ -155,19 +157,24 @@ function Diagnostics.Create(parent,options)
             if descending then return av>bv end
             return av<bv
         end
-        if self.profileGroups and self.mode=="Profile Booty" then
-            table.sort(self.profileGroups,Less);self.entries={}
-            for _,group in ipairs(self.profileGroups) do
+        local groups
+        if self.mode=="Profile Booty" then groups=self.profileGroups else groups=self.databaseGroups end
+        if groups then
+            table.sort(groups,Less);self.entries={}
+            for _,group in ipairs(groups) do
                 table.insert(self.entries,group)
-                if self.expanded[group.productId] then
+                if Expansion(group)[group.productId] then
                     table.sort(group.children,Less)
-                    for _,entry in ipairs(group.children) do table.insert(self.entries,entry) end
+                    for _,entry in ipairs(group.children) do
+                        if group.databaseGroup then entry.parentGroup=group end
+                        table.insert(self.entries,entry)
+                    end
                 end
             end
         else table.sort(self.entries,Less) end
     end
     function view:BuildProfile()
-        self.entries={};self.profileGroups={};self.page=1
+        self.entries={};self.profileGroups={};self.databaseGroups=nil;self.page=1
         local byProduct={}
         local session=OwnSession()
         if session then for name,operation in pairs(session.operations) do
@@ -200,7 +207,16 @@ function Diagnostics.Create(parent,options)
         end
     end
     function view:BuildDatabase()
-        self.entries={};self.profileGroups=nil;self.page=1
+        self.entries={};self.profileGroups=nil;self.databaseGroups={};self.page=1
+        local byProduct={}
+        local function Group(id,name)
+            local group=byProduct[id]
+            if not group then
+                group={key=id..":estimate:total",productId=id,databaseGroup=true,group=true,metric="estimatedBytes",children={},values={name,nil,nil,nil,"not measured"}}
+                byProduct[id]=group;table.insert(self.databaseGroups,group)
+            end
+            return group
+        end
         local snapshots=Snapshots();local count=table.getn(snapshots)
         if not FindSnapshot(self.currentId) then self.currentId=count>0 and snapshots[count].id or nil end
         if not FindSnapshot(self.baselineId) then self.baselineId=count>1 and snapshots[count-1].id or self.currentId end
@@ -209,21 +225,29 @@ function Diagnostics.Create(parent,options)
             local compared,failure=self.database:Compare(self.baselineId,self.currentId)
             if failure then self.notice=failure end
             for _,row in ipairs(compared and (compared.rows or compared) or {}) do
-                table.insert(self.entries,{key=(row.productId or row.addonId or row.addon or "")..":"..(row.categoryId or row.category or ""),
-                    metric=row.metric,values={(row.productName or row.addonName or row.addon or row.productId or "").." / "..(row.label or row.categoryName or row.category or row.name or "").." ("..(row.unit or "Entries")..")",row.before,row.after,row.delta,row.status or row.state or "Measured"}})
+                local id=row.productId or row.addonId or row.addon or ""
+                local category=row.categoryId or row.category or ""
+                local group=Group(id,row.productName or row.addonName or row.addon or row.productId or "")
+                if category=="estimate:total" then
+                    group.values[2],group.values[3],group.values[4],group.values[5]=row.before,row.after,row.delta,row.status or row.state
+                else
+                    table.insert(group.children,{key=id..":"..category,child=true,metric=row.metric,
+                        values={(row.label or row.categoryName or row.category or row.name or "").." ("..(row.unit or "Entries")..")",row.before,row.after,row.delta,row.status or row.state or "Measured"}})
+                end
             end
         elseif snapshot then
             for _,product in ipairs(snapshot.products or {}) do
-                table.insert(self.entries,{key=product.id..":estimate:total",metric="estimatedBytes",detail=product.sizeDetail,
-                    values={product.name.." / Total database — estimated Lua size",nil,product.estimatedBytes,nil,product.sizeState or "not measured"}})
+                local group=Group(product.id,product.name)
+                group.detail=product.sizeDetail
+                group.values[3],group.values[5]=product.estimatedBytes,product.sizeState or "not measured"
                 for _,category in ipairs(product.categories or {}) do
-                    table.insert(self.entries,{key=product.id..":"..category.id,values={product.name.." / "..category.label.." ("..(category.unit or "Entries")..")",nil,category.entries,nil,category.state or product.state or "Measured"}})
+                    table.insert(group.children,{key=product.id..":"..category.id,child=true,values={category.label.." ("..(category.unit or "Entries")..")",nil,category.entries,nil,category.state or product.state or "Measured"}})
                     if category.id~="root:fields" then
-                        table.insert(self.entries,{key=product.id..":estimate:"..category.id,metric="estimatedBytes",detail=category.sizeDetail,
-                            values={product.name.." / "..category.label.." — estimated Lua size",nil,category.estimatedBytes,nil,category.sizeState or "not measured"}})
+                        table.insert(group.children,{key=product.id..":estimate:"..category.id,child=true,metric="estimatedBytes",detail=category.sizeDetail,
+                            values={category.label.." — estimated Lua size",nil,category.estimatedBytes,nil,category.sizeState or "not measured"}})
                     end
                 end
-                if table.getn(product.categories or {})==0 then table.insert(self.entries,{key=product.id,values={product.name,nil,nil,nil,product.state or "Unavailable"}}) end
+                if table.getn(product.categories or {})==0 then table.insert(group.children,{key=product.id,child=true,values={"Database unavailable",nil,nil,nil,product.state or "Unavailable"}}) end
             end
         end
         self:Sort()
@@ -235,7 +259,10 @@ function Diagnostics.Create(parent,options)
             for column=1,6 do row.labels[column]=Label(row,"") end
             row:SetScript("OnClick",function()
                 local entry=this.entry
-                if entry and entry.group then view.expanded[entry.productId]=not view.expanded[entry.productId];view:Sort();view:Layout() end
+                if entry and entry.group then
+                    local expanded=Expansion(entry);expanded[entry.productId]=not expanded[entry.productId]
+                    view:Sort();view:Layout()
+                end
             end)
             view.rows[index]=row
         end
@@ -245,7 +272,7 @@ function Diagnostics.Create(parent,options)
         local profile=self.mode=="Profile Booty"
         for column=1,table.getn(columns) do
             local value=entry.values[column];local text
-            if column==1 then text=(entry.group and (self.expanded[entry.productId] and "- " or "+ ") or profile and "    " or "")..(value or "Unavailable")
+            if column==1 then text=(entry.group and (Expansion(entry)[entry.productId] and "- " or "+ ") or (profile or entry.child) and "    " or "")..(value or "Unavailable")
             elseif not profile and column==5 then text=entry.metric=="estimatedBytes" and (value=="complete" or value=="comparable") and "Estimated" or value or "Unavailable"
             elseif not profile and entry.metric=="estimatedBytes" then text=EstimatedSize(value,column==4)
             elseif profile and column>=3 then text=entry.group and column==4 and "—" or Time(value)
@@ -258,6 +285,11 @@ function Diagnostics.Create(parent,options)
         local profile=self.mode=="Profile Booty";local columns=profile and profileColumns or databaseColumns
         local fractions=profile and {0.40,0.10,0.12,0.13,0.13,0.12} or {0.44,0.13,0.13,0.12,0.18}
         local narrow=width<640
+        if profile then summaryHeading:Hide()
+        else
+            summaryHeading:ClearAllPoints();summaryHeading:SetPoint("TOPLEFT",canvas,"TOPLEFT",8,-top)
+            summaryHeading:SetWidth(width);summaryHeading:SetHeight(26);summaryHeading:Show();top=top+34
+        end
         local x=0
         for index,title in ipairs(columns) do
             local header=headers[index]
@@ -274,8 +306,9 @@ function Diagnostics.Create(parent,options)
         top=top+26
         self.page=math.max(1,math.min(self.page,math.max(1,math.ceil(table.getn(self.entries)/PAGE_SIZE))))
         local first=(self.page-1)*PAGE_SIZE+1;local shown=0
-        for index=first,math.min(table.getn(self.entries),first+PAGE_SIZE-1) do
-            shown=shown+1;local row,entry=Row(shown),self.entries[index];x=0
+        local context=not profile and first>1 and self.entries[first] and self.entries[first].parentGroup
+        for index=context and first-1 or first,math.min(table.getn(self.entries),first+PAGE_SIZE-1) do
+            shown=shown+1;local row,entry=Row(shown),context and index==first-1 and context or self.entries[index];x=0
             row.entry=entry
             row:ClearAllPoints();row:SetPoint("TOPLEFT",canvas,"TOPLEFT",8,-top);row:SetWidth(width)
             local rowHeight=narrow and 8+table.getn(columns)*20 or 24;row:SetHeight(rowHeight)
@@ -292,10 +325,10 @@ function Diagnostics.Create(parent,options)
             end
             self:PaintRow(row,entry,columns,narrow);row:Show();top=top+rowHeight
             if not profile then UI.AttachTooltip(row,entry.values[1],entry.detail or (entry.metric=="estimatedBytes"
-                and "Estimated compact Lua payload, not disk usage or RAM. Collection sizes overlap; use Total database for the whole addon. Old reports may have no size measurement."
+                and "Estimated compact Lua payload, not disk usage or RAM. Collection sizes overlap; use the addon summary for its whole database. Old reports may have no size measurement."
                 or "Direct collection entries observed during the requested measurement.")) end
         end
-        for index=shown+1,table.getn(self.rows) do self.rows[index]:Hide() end
+        for index=shown+1,table.getn(self.rows) do self.rows[index].entry=nil;self.rows[index]:Hide() end
         if shown==0 then status:SetText(self.notice or (profile and "Select addons and press Start to record operations." or "No measurements. Press Take measurement.")) end
         top=top+8;previous:ClearAllPoints();previous:SetPoint("TOPLEFT",canvas,"TOPLEFT",8,-top)
         nextPage:ClearAllPoints();nextPage:SetPoint("TOPLEFT",canvas,"TOPLEFT",120,-top)
@@ -316,7 +349,7 @@ function Diagnostics.Create(parent,options)
         for _,cell in ipairs(self.checks) do UI.SetButtonEnabled(cell.check,not recording and cell.available) end
         UI.SetButtonEnabled(all,not recording);UI.SetButtonEnabled(none,not recording)
         local metadata=session and session.profileMetadata
-        local message=profile and (recording and session and "Recording selected operations. " or session and "Stopped. " or "Ready. ") or "Current in-game collection entries; no RAM or disk-size readings. "
+        local message=profile and (recording and session and "Recording selected operations. " or session and "Stopped. " or "Ready. ") or "Each addon row shows its total database size. Click + to show its collections. "
         if profile and metadata then message=message..(metadata.clock or "Clock unavailable")..(metadata.partial and " | Partial coverage" or " | Registered operations only") end
         if self.databaseBusy then message="Measuring entries and estimated Lua size in bounded batches..." end
         status:SetText(self.notice or message)
@@ -369,7 +402,7 @@ function Diagnostics.Create(parent,options)
         self.mode=mode;self.sortColumn=1;self.descending=false;self.page=1;self.notice=nil
         heading:SetText(mode)
         note:SetText(mode=="Profile Booty" and "Select addons, then Start and Stop. Self time excludes nested selected entry points; inclusive times overlap. Registered Lua work only."
-            or "On-demand record counts and estimated saved Lua size (~ B/KB/MB). Not disk usage or RAM. Collections overlap; use Total database for addon totals. Up to 8 reports are retained.")
+            or "Addon rows show total database sizes. Click + for collection details. Estimates use ~ B/KB/MB, not disk usage or RAM. Collections overlap. Up to 8 reports are retained.")
         if mode=="Profile Booty" then self:RefreshCatalog();self:BuildProfile() else self:BuildDatabase() end
         self:RefreshControls()
     end

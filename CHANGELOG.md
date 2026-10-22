@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.4 — 2026-10-22
+
+- Show database size summaries per addon, with expandable collection details and matching comparisons.
+
 ## 1.1.0-dev.3 — 2026-10-22
 
 - Add on-demand estimated saved Lua sizes for whole databases and collections, with B/KB/MB comparison; old reports retain their counts without inventing byte totals.
