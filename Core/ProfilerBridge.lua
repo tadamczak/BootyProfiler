@@ -46,6 +46,11 @@ function Bridge.Connect(standalone)
         local ok, message = provider.RegisterSource("Action Bars", actionBarsSource)
         if not ok then return nil, message end
     end
+    if not provider.GetState().recording and P.Core.BootyCapture and P.Core.DiagnosticsCatalog then
+        if not P.diagnosticsSource then P.diagnosticsSource=P.Core.BootyCapture.Create({resolve=P.Core.DiagnosticsCatalog.ReadTargets}) end
+        local ok,message=provider.RegisterSource("Booty Diagnostics",P.diagnosticsSource)
+        if not ok then return nil,message end
+    end
     if not standalone and not provider.GetState().recording then
         local D = BootyLib.Diagnostics
         if not D or not D.BeginScope or not D.SetSampleObserver then return nil, "Booty diagnostics are unavailable." end
@@ -61,6 +66,7 @@ function Bridge.GetAddonStatus(refresh)
 end
 function Bridge.PrepareDisable()
     local ready, failure = true, nil
+    if P.cancelDatabaseMeasurement then P.cancelDatabaseMeasurement() end
     if P.LiveMonitor then
         local ok, result = pcall(P.LiveMonitor.SetVisible, false)
         if not ok or result == false then ready, failure = false, "Live monitor cleanup failed." end

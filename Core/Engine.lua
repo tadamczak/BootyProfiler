@@ -144,6 +144,7 @@ function P.Sample()
         state.error = "Client clock is unavailable."; P.Stop(); return
     end
     session.elapsed = math.max(0, now - session.startedAt)
+    if session.timingOnly then Notify(); return end
     local entry = Push(session.samples, SAMPLE_LIMIT)
     -- A reused slot must never retain an old API reading or a previous drop.
     entry.heap, entry.gcThreshold, entry.heapDelta, entry.fps, entry.latency = nil, nil, nil, nil, nil
@@ -214,13 +215,16 @@ function P.Start(options)
         gcWindowMaxFrameGap = 0, gcWindowSlowFrames = 0, gcWindowInvalidFrames = 0,
         slowThreshold = 0.005, source = source, sourceName = sourceName, handle = handle, operations = handle and handle.operations or {},
         clock = "GetTime", clockResolution = "not verified in this client", coverage = source and "Selected " .. tostring(sourceName) .. " entry points; nested calls counted once." or "No selected-operation source; intercepted frame callbacks only.",
-        callbacksRequested = callbacksRequested,
+        callbacksRequested = callbacksRequested, timingOnly = type(options)=="table" and options.timingOnly==true and not callbacksRequested,
         profileMetadata = handle and handle.metadata,
         callbackMemoryRequested = callbackMemoryRequested,
         allAddonsCoverage = callbacksRequested and "Intercepted frame OnEvent/OnUpdate callbacks, global Lua heap and sampled FPS/latency. This is not total addon CPU or causal FPS attribution."
             or "Global Lua heap and sampled FPS/latency. Start from All Addons to also intercept frame callbacks." }
     state.session, state.recording, state.error, state.listenerError = session, true, nil, nil
-    if P.Health then session.health = P.Health.New() end
+    if session.timingOnly and handle and handle.metadata then
+        session.clock,session.clockResolution,session.coverage=handle.metadata.clock,handle.metadata.clockResolution,handle.metadata.coverage
+    end
+    if not session.timingOnly and P.Health then session.health = P.Health.New() end
     if source and source.capabilities then
         local captured, capabilities = pcall(source.capabilities)
         if not captured then P.Fail(capabilities); return false, state.error end
@@ -262,8 +266,10 @@ function P.Stop()
         if not ok then failure = stopped and (reason or "Profiling source cleanup failed.") or result end
     end
     session.elapsed = math.max(session.elapsed, (Now() or session.startedAt) - session.startedAt)
-    local heap, threshold, valid = ReadHeap()
-    if valid then session.heap, session.gcThreshold = heap, threshold end
+    if not session.timingOnly then
+        local heap, threshold, valid = ReadHeap()
+        if valid then session.heap, session.gcThreshold = heap, threshold end
+    end
     session.gcPreviousHeap, session.gcPreviousAt = nil, nil
     session.gcWindowMaxFrameGap, session.gcWindowSlowFrames, session.gcWindowInvalidFrames = nil, nil, nil
     session.stopped = true
@@ -272,7 +278,7 @@ function P.Stop()
     if not callbacksStopped then state.error = tostring(callbackError) end
     if not runtimeStopped then state.error = tostring(runtimeError) end
     session.captureError = session.captureError or state.error
-    if P.HealthReport then
+    if not session.timingOnly and P.HealthReport then
         local built, report = pcall(P.HealthReport.Build, session)
         if built and type(report)=="table" then
             state.lastHealthReport, state.healthReportChecked, state.healthReportError = report, true, nil
@@ -313,9 +319,10 @@ function P.Reset()
     local callbacks = state.session and state.session.callbacksRequested
     local memory = state.session and state.session.callbackMemoryRequested
     local source = state.session and state.session.sourceName
+    local timingOnly = state.session and state.session.timingOnly
     P.Stop(); state.session, state.error = nil, nil
     state.lastHealthReport, state.healthReportError, state.healthReportChecked=nil,nil,true
-    if restart then return P.Start({ callbacks = callbacks, memory = memory, source = source }) end
+    if restart then return P.Start({ callbacks = callbacks, memory = memory, source = source, timingOnly = timingOnly }) end
     Notify(); return true
 end
 
@@ -376,7 +383,7 @@ function P.Export()
         captureError=session.captureError,
         capturedAt = session.capturedAt, capturedDate = session.capturedDate,
         clockResolution = session.clockResolution, coverage = session.coverage, allAddonsCoverage = session.allAddonsCoverage,
-        callbacksRequested = session.callbacksRequested,
+        callbacksRequested = session.callbacksRequested, timingOnly = session.timingOnly,
         callbackMemoryRequested = session.callbackMemoryRequested,
         startHeap = session.startHeap, endHeap = session.heap, minFps = session.minFps, maxFps = session.maxFps,
         fpsSamples = session.fpsSamples, averageFps = session.averageFps,
@@ -390,8 +397,9 @@ function P.Export()
         result.health = { code = session.health.code, status = session.health.status,
             reason = session.health.reason, severity = session.health.severity, ready = session.health.ready }
     end
+    local operationLimit=session.timingOnly and 512 or OPERATION_LIMIT
     for name, operation in pairs(session.operations) do
-        if table.getn(result.operations) < OPERATION_LIMIT then local copy = CopyFields(operation); copy.name = name; table.insert(result.operations, copy)
+        if table.getn(result.operations) < operationLimit then local copy = CopyFields(operation); copy.name = name; table.insert(result.operations, copy)
         else result.operationsTruncated = true end
     end
     table.sort(result.operations, CompareTime)
@@ -412,6 +420,14 @@ function P.Export()
         result.profileMetadata = CopyFields(session.profileMetadata)
         if type(session.profileMetadata.start) == "table" then result.profileMetadata.start = CopyFields(session.profileMetadata.start) end
         if type(session.profileMetadata["end"]) == "table" then result.profileMetadata["end"] = CopyFields(session.profileMetadata["end"]) end
+        for _,key in ipairs({"selectedProducts","products","endProducts"}) do
+            if type(session.profileMetadata[key])=="table" then
+                local records={};result.profileMetadata[key]=records
+                for _,entry in ipairs(session.profileMetadata[key]) do
+                    table.insert(records,type(entry)=="table" and CopyFields(entry) or entry)
+                end
+            end
+        end
     end
     if session.callbacks then
         local callbacks = session.callbacks

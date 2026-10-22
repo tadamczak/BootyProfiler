@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0-dev.1 — 2026-10-22
+
+- Add Booty Diagnostics with selected-addon timing, per-addon summaries and explicit operation coverage.
+- Add on-demand Database Statistics with eight retained measurements and baseline comparisons; no RAM or disk scans.
+
 ## 1.0.0-dev.12 — 2026-10-09
 
 - Use Booty labels in current profiles and keep previous recorded reports readable.

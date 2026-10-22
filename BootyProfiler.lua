@@ -21,6 +21,22 @@ function Product.Initialize() return P.Core.Settings.Ensure() end
 function Product.Start() return P.Core.Settings.Ensure() ~= nil end
 function Product.GetSettings() return P.Core.Settings.Describe() end
 function Product.GetDatabase() return P.Core.Settings.Ensure() end
+function Product.GetProfilingTargets()
+    local D=BootyLib.Diagnostics
+    if not D or not D.CreateProfilingDescriptor then return nil,"Update BootyLib to use explicit Booty profiling." end
+    local descriptor=D.CreateProfilingDescriptor(P.version,"Profiler sampling and visible results controllers. Includes diagnostic UI work; observer overhead is not isolated.")
+    D.AddProfilingFunction(descriptor,P,"Sample","Recording sample")
+    local index=0
+    for _,controller in pairs(controllers) do
+        index=index+1
+        D.AddProfilingFunction(descriptor,controller,"Refresh","Results refresh "..index)
+        D.AddProfilingFunction(descriptor,controller,"Layout","Results layout "..index)
+    end
+    return descriptor
+end
+function Product.GetDatabaseStatistics()
+    return {collections={{id="databaseMeasurements",label="Database measurements",path={"databaseStatistics","snapshots"},unit="Measurements",valueType="table",emptyWhenMissing=true}}}
+end
 local function InactiveReason()
     if Product.stopped then return "This addon is paused. Resume it in Booty Suite Plugins." end
     return Product.failure
@@ -37,7 +53,11 @@ local function Action(host, name, show)
         local controller = Product.GetController(host)
         if not controller then if host.Print then host.Print("Profiler view is unavailable.") end; return false end
         if name == "all" then return controller:SelectTab("All Addons") end
-        if name == "booty" then return controller:SelectTab("Booty") end
+        if name == "booty" then
+            if controller.SelectDiagnostics then return controller:SelectDiagnostics("Profile Booty") end
+            return controller:SelectTab("Booty")
+        end
+        if name == "database" then return controller.SelectDiagnostics and controller:SelectDiagnostics("Database Statistics") end
         if name == "actionbars" then return controller:SelectTab("Action Bars") end
         if name == "login" then return controller:SelectTab("Analyze Login") end
         return controller:ExecuteQuickAction(name)
@@ -57,11 +77,10 @@ function Product.GetQuickMenu(host)
         { text = "Reset", icon = "reset", enabled = available and state.session ~= nil and not foreignSession, action = Action(host, "reset") },
         { text = "Export", icon = "save", enabled = available and state.session ~= nil and not state.recording and not foreignSession, action = Action(host, "export") },
     }
-    if not controller or controller.tab ~= "Action Bars" then
+    if not controller or controller.tab ~= "Action Bars" and controller.tab ~= "Booty Diagnostics" then
         table.insert(advanced, { text = memory and "Memory: ON" or "Memory: OFF", icon = "memory", checked = memory and true or false,
             enabled = available and not state.recording, keepOpen = true, action = Action(host, "memory") })
     end
-    if not host.standalone then table.insert(advanced, { text = "Profile Booty", icon = "guild_stats", action = Action(host, "booty", true) }) end
     table.insert(advanced, { text = "Profile All", icon = "groups", action = Action(host, "all", true) })
     if type(P.HasActionBarsCapture) == "function" and P.HasActionBarsCapture() then
         table.insert(advanced, { text = "Profile Action Bars", icon = "list", action = Action(host, "actionbars", true) })
@@ -70,6 +89,10 @@ function Product.GetQuickMenu(host)
     local items = {
         { text = "Live Monitor", icon = "monitor", enabled = available and P.LiveMonitor ~= nil, action = Action(host, "live") },
         { text = "Advanced Profiler", icon = "performance", enabled = available, children = advanced },
+        { text = "Booty Diagnostics", icon = "analyze", enabled = available, children = {
+            {text="Profile Booty",icon="performance",action=Action(host,"booty",true)},
+            {text="Database Statistics",icon="list",action=Action(host,"database",true)},
+        }},
         { text = "Health Check", icon = "health", enabled = available and P.GetLastHealthReport ~= nil, action = Action(host, "health", true) },
     }
     if host.standalone then

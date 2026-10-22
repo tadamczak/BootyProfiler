@@ -1142,6 +1142,7 @@ function Performance.Create(parent,options)
         page.tabs=UI.CreateToolbarSurface(page.header,true,true);page.controls=UI.CreateToolbarSurface(page.header,false,true)
         UI.AddToolbarBackground(page.tabs,0.42)
         page.advancedButton=UI.CreateButton(page.tabs,nil,"Advanced Profiler",170,26)
+        page.diagnosticsButton=UI.CreateButton(page.tabs,nil,"Booty Diagnostics",174,26)
         if not options.standalone then page.enableButton=UI.CreateButton(page.tabs,nil,"Enable",110,26) end
         page.startButton=UI.CreateButton(page.controls,nil,"Start",94,26)
         page.resetButton=UI.CreateButton(page.controls,nil,"Reset",94,26);page.exportButton=UI.CreateButton(page.controls,nil,"Export",94,26)
@@ -1152,7 +1153,7 @@ function Performance.Create(parent,options)
         page.memoryModeButton=UI.CreateButton(page.controls,nil,"Memory: OFF",132,26)
         page.callbackViewButton=UI.CreateButton(page.controls,nil,"View: Time",136,26)
         page.loginButton=UI.CreateButton(page.controls,nil,"Analyze Login",154,26)
-        page.tabFlow={page.monitorButton,page.advancedButton,page.healthButton};page.visibleTabs={};page.actions={page.startButton,page.resetButton,page.exportButton,page.memoryModeButton,page.callbackViewButton,page.memoryButton,page.refreshButton,page.loginButton};page.flow={}
+        page.tabFlow={page.monitorButton,page.advancedButton,page.diagnosticsButton,page.healthButton};page.visibleTabs={};page.actions={page.startButton,page.resetButton,page.exportButton,page.memoryModeButton,page.callbackViewButton,page.memoryButton,page.refreshButton,page.loginButton};page.flow={}
         for _,flow in ipairs({page.tabFlow,page.actions,page.enableButton and {page.enableButton} or emptyEntries}) do for _,button in ipairs(flow) do
             button.bootyFlowWidth=button:GetWidth();UI.StyleActionButton(button)
             if button.label.SetWordWrap then button.label:SetWordWrap(false) end
@@ -1162,8 +1163,7 @@ function Performance.Create(parent,options)
         UI.SetActionButtonIcon(page.startButton,"start");UI.SetActionButtonIcon(page.resetButton,"reset")
         UI.SetActionButtonIcon(page.exportButton,"save");UI.SetActionButtonIcon(page.refreshButton,"refresh");UI.SetActionButtonIcon(page.memoryButton,"memory")
         UI.SetActionButtonIcon(page.memoryModeButton,"settings");UI.SetActionButtonIcon(page.callbackViewButton,"list")
-        local profiles=options.standalone and {{"Profile All","All Addons","groups"},{"Analyze Login","Analyze Login","analyze"}}
-            or {{"Profile Booty","Booty","guild_stats"},{"Profile All","All Addons","groups"},{"Analyze Login","Analyze Login","analyze"}}
+        local profiles={{"Profile All","All Addons","groups"},{"Analyze Login","Analyze Login","analyze"}}
         page.advancedMenu=UI.CreateDropdownPanel(page.tabs,page.advancedButton,190,6+table.getn(profiles)*30)
         for index,profile in ipairs(profiles) do
             local option=CreateProfileOption(profile)
@@ -1171,6 +1171,20 @@ function Performance.Create(parent,options)
             table.insert(page.advancedMenu.options,option)
         end
         self:UpdateProfileMenu()
+        UI.SetActionButtonIcon(page.diagnosticsButton,"analyze")
+        page.diagnosticsMenu=UI.CreateDropdownPanel(page.tabs,page.diagnosticsButton,230,66)
+        page.diagnosticsMenu.options={}
+        for index,name in ipairs({"Profile Booty","Database Statistics"}) do
+            local option=UI.CreateButton(page.diagnosticsMenu,nil,name,222,26);UI.StyleActionButton(option)
+            option.diagnosticsMode=name;option.bootyActionAlign="LEFT";option.bootyLabelJustify="LEFT"
+            option:SetPoint("TOPLEFT",page.diagnosticsMenu,"TOPLEFT",4,-4-(index-1)*30)
+            UI.SetActionButtonIcon(option,index==1 and "performance" or "list")
+            option:SetScript("OnClick",function() module:SelectDiagnostics(this.diagnosticsMode) end)
+            table.insert(page.diagnosticsMenu.options,option)
+        end
+        page.diagnosticsButton:SetScript("OnClick",function()
+            if page.diagnosticsMenu:IsShown() then page.diagnosticsMenu:Hide() else page.advancedMenu:Hide();page.diagnosticsMenu:Show() end
+        end)
         local menuShown=page.advancedMenu:GetScript("OnShow")
         page.advancedMenu:SetScript("OnShow",function()
             if menuShown then menuShown() end
@@ -1185,7 +1199,7 @@ function Performance.Create(parent,options)
         page.contentDim:SetTexture(0,0,0,1);page.contentDim:SetAlpha(0.86);page.contentDim:SetAllPoints(page.backgroundHost)
         page.status=UI.CreateLabel(page.header,nil,"OVERLAY","GameFontHighlightSmall");page.status:SetJustifyH("LEFT");if page.status.SetWordWrap then page.status:SetWordWrap(true) end
         page.sectionToggles={}
-        page.advancedButton:SetScript("OnClick",function() if page.advancedMenu:IsShown() then page.advancedMenu:Hide() else page.advancedMenu:Show() end end)
+        page.advancedButton:SetScript("OnClick",function() page.diagnosticsMenu:Hide();if page.advancedMenu:IsShown() then page.advancedMenu:Hide() else page.advancedMenu:Show() end end)
         if page.enableButton then page.enableButton:SetScript("OnClick",function() module:ToggleAddon() end) end
         page.startButton:SetScript("OnClick",function() if module.provider.GetState().recording then module:Stop() else module:Start() end end)
         page.resetButton:SetScript("OnClick",function() module:Reset() end);page.exportButton:SetScript("OnClick",function() module:Export() end)
@@ -1203,6 +1217,7 @@ function Performance.Create(parent,options)
         if page.enableButton then UI.AttachTooltip(page.enableButton,"Enable / Disable BootyProfiler","Changes whether the client loads BootyProfiler. Requires a UI reload; disabling stops its measurements first.") end
         UI.AttachTooltip(page.startButton,"Start / Stop recording","Start records the chosen profile. Profile Booty measures selected Booty operations; Profile All also intercepts frame callbacks. Switching views does not restart a capture.")
         UI.AttachTooltip(page.advancedButton,"Advanced Profiler","Choose a callback profile or login analysis. Selecting a view does not start recording.")
+        UI.AttachTooltip(page.diagnosticsButton,"Booty Diagnostics","Choose Booty addons for explicit operation timings, or count database entries and compare requested measurements. No RAM or disk scans.")
         UI.AttachTooltip(page.monitorButton,"Live Monitor","Lightweight current readings, once per second while its window is visible. Independent of advanced captures; no report is saved.")
         UI.AttachTooltip(page.healthButton,"Health Check","Diagnosis and tips from the last completed scan. This view starts no measurement.")
         UI.AttachTooltip(page.refreshButton,"Update ranking","Show newly recorded rows, update recent-call lists and sort by current totals. During recording, rows stay in place until you click this button.")
@@ -1238,6 +1253,7 @@ function Performance.Create(parent,options)
         local controlHeight=page.controls:IsShown() and UI.LayoutFlow(page.controls,page.flow,8,8,width-16,8)+8 or 0
         page.controls:ClearAllPoints();page.controls:SetPoint("TOPLEFT",page.header,"TOPLEFT",0,-38-tabHeight);page.controls:SetWidth(width);page.controls:SetHeight(controlHeight)
         page.toolbarHeight=38+tabHeight+controlHeight
+        if module.tab=="Booty Diagnostics" then page.header:SetHeight(page.toolbarHeight);return page.toolbarHeight end
         local top=page.toolbarHeight+4
         page.status:ClearAllPoints();page.status:SetPoint("TOPLEFT",page.header,"TOPLEFT",8,-top);page.status:SetWidth(math.max(1,width-16));page.status:SetHeight(0)
         FontSize(page.status,11)
@@ -1281,7 +1297,7 @@ function Performance.Create(parent,options)
         width,height=math.max(80,width-3),math.max(80,height-4.5)
         page:SetWidth(width);page:SetHeight(height)
         local headerHeight=MeasureHeader(width)
-        self.headerPinned=self.provider==nil or self.tab==nil or height>=headerHeight+120
+        self.headerPinned=self.tab=="Booty Diagnostics" or self.provider==nil or self.tab==nil or height>=headerHeight+120
         local headerParent=self.headerPinned and page or page.canvas
         if page.header:GetParent()~=headerParent then page.header:SetParent(headerParent) end
         page.header:ClearAllPoints();page.header:SetPoint("TOPLEFT",headerParent,"TOPLEFT",0,0)
@@ -1289,7 +1305,9 @@ function Performance.Create(parent,options)
         page.bodyHost:ClearAllPoints();page.bodyHost:SetPoint("TOPLEFT",page,"TOPLEFT",0,-inset)
         height=math.max(1,height-inset)
         page.bodyHost:SetWidth(width);page.bodyHost:SetHeight(height)
-        UI.LayoutResponsiveCanvas(page.canvas,MeasurePage,self,width,height)
+        if self.tab=="Booty Diagnostics" and self.diagnostics then
+            page.canvas.layoutViewport:Hide();self.diagnostics:Layout(width,height)
+        else UI.LayoutResponsiveCanvas(page.canvas,MeasurePage,self,width,height) end
         self:LayoutBackground()
     end
     function module:Refresh()
@@ -1301,6 +1319,12 @@ function Performance.Create(parent,options)
         end
         local state=self.provider.GetState()
         page.message:Hide()
+        if self.tab=="Booty Diagnostics" and self.diagnostics then
+            page.controls:Hide();page.status:Hide();page.canvas.layoutViewport:Hide()
+            for _,row in ipairs(self.rows) do row:Hide() end
+            for _,toggle in pairs(page.sectionToggles) do toggle:Hide() end
+            self.diagnostics:Show(self.diagnosticsMode);self.diagnostics:Update();self:Layout();return
+        end
         if not self.tab then
             self.itemCount=0;for _,row in ipairs(self.rows) do row:Hide() end
             for _,toggle in pairs(page.sectionToggles) do toggle:Hide() end
@@ -1368,6 +1392,7 @@ function Performance.Create(parent,options)
         self:Layout()
     end
     local function Updated()
+        if module.tab=="Booty Diagnostics" and module.diagnostics then module.diagnostics:Update();return end
         if module.tab=="Health Check" then
             local state=module.provider.GetState()
             local report=module.provider.GetLastHealthReport and module.provider.GetLastHealthReport()
@@ -1383,11 +1408,26 @@ function Performance.Create(parent,options)
         if options.standalone and tab=="Booty" then return false end
         if tab=="Action Bars" and not self:HasActionBarsCapture() then return false end
         if not Performance.Profiles.IsTab(tab) and tab~="Analyze Login" and tab~="Health Check" then return false end
+        if self.diagnostics then self.diagnostics:Hide() end
+        if page.diagnosticsMenu then page.diagnosticsMenu:Hide() end
+        page.canvas.layoutViewport:Show()
         self:ClearTableViews();self:CancelFamilyJob();self.familyModel=nil;self.tab=tab
         if Performance.Profiles.IsTab(tab) then self.lastProfile=tab end
         self.sectionState={};self.detailsExpanded={};self.expandedFamily=nil;self.familyPages={};self.familyPage=1
         if page.advancedMenu then page.advancedMenu:Hide() end
         page.canvas.layoutViewport:SetVerticalScroll(0);Subscribe();self:Refresh();return true
+    end
+    function module:SelectDiagnostics(mode)
+        if mode~="Profile Booty" and mode~="Database Statistics" then return false end
+        if not self.provider or self.addonStatus and self.addonStatus.reloadRequired and self.addonStatus.pendingEnabled==false then return false end
+        self:EnsureUI();self:CancelFamilyJob();self:ClearTableViews()
+        if not P.Modules.BootyDiagnostics then return false end
+        if not self.diagnostics then self.diagnostics=P.Modules.BootyDiagnostics.Create(page.bodyHost,{isAvailable=function()
+            return module.provider~=nil and not (module.addonStatus and module.addonStatus.reloadRequired and module.addonStatus.pendingEnabled==false)
+        end}) end
+        self.tab="Booty Diagnostics";self.diagnosticsMode=mode
+        page.advancedMenu:Hide();page.diagnosticsMenu:Hide()
+        self.diagnostics:Show(mode);Subscribe();self:Refresh();return true
     end
     function module:ToggleSection(name)
         if name=="technical" then self.detailsExpanded[self.tab]=not self.detailsExpanded[self.tab]
@@ -1442,6 +1482,7 @@ function Performance.Create(parent,options)
         local ready=self.provider and not (status.reloadRequired and status.pendingEnabled==false)
         local login=self.provider and self.provider.LoginMemory
         UI.SetButtonEnabled(page.advancedButton,ready and true or false)
+        UI.SetButtonEnabled(page.diagnosticsButton,ready and true or false)
         UI.SetButtonEnabled(page.monitorButton,ready and self.provider.LiveMonitor and Performance.CreateLiveMonitor and true or false)
         UI.SetButtonEnabled(page.healthButton,ready and self.provider.GetLastHealthReport and true or false)
         UI.SetButtonEnabled(page.loginButton,ready and login and not login.IsRecording() and status.canReload or false)
@@ -1479,6 +1520,8 @@ function Performance.Create(parent,options)
     function module:SetLoginPage(direction) self.loginPage=math.max(1,self.loginPage+direction);self:Refresh() end
     function module:ReleasePresentation()
         if page.advancedMenu then page.advancedMenu:Hide() end
+        if page.diagnosticsMenu then page.diagnosticsMenu:Hide() end
+        if self.diagnostics then self.diagnostics:Hide() end
         if self.loginDialog then self.loginDialog:Hide() end
         if self.addonDialog then self.addonDialog:Hide() end
         self:CancelFamilyJob();self.familyModel=nil
@@ -1494,6 +1537,7 @@ function Performance.Create(parent,options)
         for _,item in ipairs(self.items) do item.operation=nil end
     end
     function module:Start()
+        if self.tab=="Booty Diagnostics" and self.diagnostics then return self.diagnostics:Start() end
         if self:HasCaptureConflict() then return false end
         if not self.provider or not Performance.Profiles.IsTab(self.tab) then return false end
         if self.tab=="Action Bars" and not self:HasActionBarsCapture() then return false end
@@ -1505,8 +1549,8 @@ function Performance.Create(parent,options)
         if ok then self.familyPages={};self.familyPage=1;self.expandedFamily=nil end
         self.notice=message;self:Refresh();return ok
     end
-    function module:Stop() if self:HasCaptureConflict() then return false end if self.provider then local ok=self.provider.Stop();self:Refresh();return ok end end
-    function module:Reset() if self:HasForeignProfileSession() then return false end if self.provider then self:ClearTableViews();self.provider.Reset();self.familyPages={};self.familyPage=1;self.expandedFamily=nil;self.notice=nil;page.canvas.layoutViewport:SetVerticalScroll(0);self:Refresh() end end
+    function module:Stop() if self.tab=="Booty Diagnostics" and self.diagnostics then return self.diagnostics:Stop() end;if self:HasCaptureConflict() then return false end if self.provider then local ok=self.provider.Stop();self:Refresh();return ok end end
+    function module:Reset() if self.tab=="Booty Diagnostics" and self.diagnostics then return self.diagnostics:Reset() end;if self:HasForeignProfileSession() then return false end if self.provider then self:ClearTableViews();self.provider.Reset();self.familyPages={};self.familyPage=1;self.expandedFamily=nil;self.notice=nil;page.canvas.layoutViewport:SetVerticalScroll(0);self:Refresh() end end
     function module:Export()
         if self:HasForeignProfileSession() then return false end
         local result,message=self.provider.Export()
@@ -1555,6 +1599,14 @@ function Performance.Create(parent,options)
         }
     end
     function module:ExecuteQuickAction(action)
+        if self.tab=="Booty Diagnostics" and self.diagnostics then
+            if action=="startStop" and self.diagnosticsMode=="Profile Booty" then
+                if P.GetState().recording then return self.diagnostics:Stop() end
+                return self.diagnostics:Start()
+            end
+            if action=="export" then return self.diagnostics:Export() end
+            if action=="reset" then return self.diagnostics:Reset() end
+        end
         local quick=self:GetQuickState()
         if action=="addon" then if quick.toggleEnabled then self:ToggleAddon();return true end;return false end
         if not quick.ready then return false end
