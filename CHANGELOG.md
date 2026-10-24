@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.5 — 2026-10-24
+
+- Remove the obsolete MuklaClassicSkin loading reference.
+
 ## 1.1.0-dev.4 — 2026-10-22
 
 - Show database size summaries per addon, with expandable collection details and matching comparisons.
