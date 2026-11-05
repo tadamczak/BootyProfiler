@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0-dev.6 — 2026-11-05
+
+- Keep BootyActionBars native hiding intact during All Addons capture; update BootyActionBars to 0.1.0-dev.56 together with this fix.
+- Exclude native visibility guards from interception while continuing to measure addon event handlers.
+
 ## 1.1.0-dev.5 — 2026-10-24
 
 - Remove the obsolete MuklaClassicSkin loading reference.

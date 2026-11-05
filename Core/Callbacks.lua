@@ -414,6 +414,14 @@ end
 
 local function Attach(run, frameRecord, script, callback)
     if type(callback) ~= "function" then return end
+    -- Leave native visibility leases intact; wrapping them makes ActionBars
+    -- correctly fail its ownership check and restore the Blizzard bar.
+    local guardCheck = BootyActionBars and BootyActionBars.IsNativeBarGuard
+    if type(guardCheck) == "function" then
+        local ok, protected = pcall(guardCheck, frameRecord.frame, script, callback)
+        if not ok then run.metrics.inspectionFailures = run.metrics.inspectionFailures + 1; return end
+        if protected then run.metrics.skippedKnown = run.metrics.skippedKnown + 1; return end
+    end
     local owner, source, pending, shape = SourceOwner(run, callback)
     if pending then return false end
     if not owner then run.metrics.skippedKnown = run.metrics.skippedKnown + 1; return end
