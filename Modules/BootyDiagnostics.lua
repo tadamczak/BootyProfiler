@@ -1,5 +1,5 @@
 -- Requested captures only. Rendering retained reports never reads a game database.
-local P, UI = BootyProfiler, BootyLib.UI.Components
+local P, UI = BootyProfiler, BootyLib.UI.ComponentsAPI
 local Diagnostics = {}; P.Modules.BootyDiagnostics = Diagnostics
 local serial, PAGE_SIZE = 0, 50
 local views={}

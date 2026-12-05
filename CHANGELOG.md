@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.7 — 2026-12-05
+
+- Update shared UI integration. Requires BootyLib 0.2.0-dev.2 or later.
+
 ## 1.1.0-dev.6 — 2026-11-05
 
 - Keep BootyActionBars native hiding intact during All Addons capture; update BootyActionBars to 0.1.0-dev.56 together with this fix.

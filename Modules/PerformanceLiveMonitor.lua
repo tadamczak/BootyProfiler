@@ -1,5 +1,5 @@
 local P = BootyProfiler
-local UI = BootyLib.UI.Components
+local UI = BootyLib.UI.ComponentsAPI
 P.Modules.Performance = P.Modules.Performance or {}
 
 local function Memory(value)
