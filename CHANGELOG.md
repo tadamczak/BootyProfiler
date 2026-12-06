@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.8 — 2026-12-06
+
+- Apply the profiler background fill through BootyLib.
+
 ## 1.1.0-dev.7 — 2026-12-05
 
 - Update shared UI integration. Requires BootyLib 0.2.0-dev.2 or later.
