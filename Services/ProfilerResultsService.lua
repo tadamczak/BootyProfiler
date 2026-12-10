@@ -23,6 +23,7 @@ end
 function Results.Value(schema,column,entry)
     local field=fields[schema] and fields[schema][column]
     if not field then return nil end
+    if entry.instrumented==false and field~="name" then return nil end
     if schema=="actionBarsOperations" and (field=="time" or field=="average" or field=="maxTime") then
         local calls=Number(entry.count) or 0
         local timed=Number(entry.timedCalls)

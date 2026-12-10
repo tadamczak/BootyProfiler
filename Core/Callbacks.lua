@@ -124,6 +124,15 @@ local function SourceOwner(run, callback)
     if run.sourceBudget <= 0 then return nil, nil, true end
     if run.sourceCount >= WRAPPER_LIMIT then run.metrics.truncated = true; return nil, nil end
     run.sourceBudget = run.sourceBudget - 1
+    local declared = run.contracts and run.contracts[callback]
+    if declared and not declared.ambiguous then
+        run.sourceCount = run.sourceCount + 1
+        local shape = declared.shape
+        if not shape and P.FunctionSource then local _, _, _, inferred = P.FunctionSource.Get(callback, true); shape = inferred end
+        run.functionSources[callback] = {owner=declared.owner, source="Declared Booty operation: "..declared.operation, shape=shape, references=0}
+        run.metrics.declaredSources = run.metrics.declaredSources + 1
+        return declared.owner, run.functionSources[callback].source, false, shape
+    end
     local source, method, reason, shape
     if P.FunctionSource and type(P.FunctionSource.Get) == "function" then
         local ok, value, backend, failure, callShape = pcall(P.FunctionSource.Get, callback, true)
@@ -437,6 +446,17 @@ local function Attach(run, frameRecord, script, callback)
         table.insert(run.metrics.operations, operation)
         record.operation = operation
     else run.metrics.operationsTruncated = true end
+    if run.session.safeCallbacks and not FixedFactory(shape) then
+        record.skipped = true
+        run.metrics.unmeasuredTargets = run.metrics.unmeasuredTargets + 1
+        record.addon.unmeasuredTargets = (record.addon.unmeasuredTargets or 0) + 1
+        if record.operation then
+            record.operation.instrumented, record.operation.heapSupported = false, false
+            record.operation.measurementReason = "Not measured: no fixed call signature; allocating fallback was not installed."
+        end
+        frameRecord[script] = record
+        return true
+    end
     record.wrapper = MakeWrapper(record, shape)
     local capturePath = record.fixed and "fixed" or "generic"
     if record.operation then
@@ -513,10 +533,10 @@ local function InspectFrame(run, frame)
         end
         if read then
             local old = entry[script]
-            if not old or current ~= old.wrapper then
+            if not old or current ~= (old.skipped and old.original or old.wrapper) then
                 if old then
                     run.metrics.replacements = run.metrics.replacements + 1
-                    ReleaseRecord(run, old, false); entry[script] = nil
+                    if not old.skipped then ReleaseRecord(run, old, false) end; entry[script] = nil
                 end
                 local existingWrapper = run.wrapperMap[current]
                 if existingWrapper then
@@ -544,7 +564,8 @@ function C.Start(session)
         everHooked = 0, everUnknownHooked = 0, replacements = 0, skippedKnown = 0, clockReadFailures = 0,
         sourceDebug = 0, sourceDump = 0, sourceUnavailable = 0, inventoryReadFailures = 0,
         sourceDumpRejected = 0, sourceUnsupportedDump = 0, sourceApiUnavailable = 0, sourceNonFile = 0, sourceFrameScripts = 0, sourceUnmatchedFolder = 0,
-        sourceExamples = {}, memoryRequested = session.callbackMemoryRequested == true,
+        sourceExamples = {}, declaredSources = 0, unmeasuredTargets = 0, safeCallbacks = session.safeCallbacks == true,
+        memoryRequested = session.callbackMemoryRequested == true,
         memoryAvailable = session.callbackMemoryRequested == true and type(gcinfo) == "function",
         heapSamples = 0, heapDelta = 0, heapRise = 0, heapPeak = 0, heapReadFailures = 0, heapDrops = 0,
         scans = 0, scanned = 0, inertSkipped = 0, discoveryTime = 0,
@@ -579,6 +600,14 @@ function C.Start(session)
         getinfo = type(debug) == "table" and type(debug.getinfo) == "function" and debug.getinfo or nil,
         cursor = nil, scanning = true, cycleCount = 0, wait = 0, frameSerial = 0, contextScratch = {},
         heap = metrics.memoryAvailable and gcinfo or nil }
+    local catalog = P.Core and P.Core.DiagnosticsCatalog
+    if catalog and catalog.ReadCallbackContracts then
+        local ok, contracts, failures, truncated = pcall(catalog.ReadCallbackContracts)
+        if ok then
+            run.contracts = contracts
+            metrics.contractFailures, metrics.contractsTruncated = failures, truncated
+        else metrics.contractFailures = 1 end
+    end
     local inventoried, count = false, nil
     if type(GetNumAddOns) == "function" and type(GetAddOnInfo) == "function" then inventoried, count = pcall(GetNumAddOns) end
     if inventoried and Finite(count) and count >= 0 then
@@ -669,7 +698,7 @@ function C.Stop(session)
     for index = 1, table.getn(run.records) do ReleaseRecord(run, run.records[index], true) end
     run.cursor, run.pendingFrame, run.frameMap, run.records, run.wrapperMap, run.addonMap, run.functionSources, run.inventoryMap, run.sourceSampleSeen = nil, nil, nil, nil, nil, nil, nil, nil, nil
     run.contextScratch, run.freeRecordSlots = nil, nil
-    run.heap = nil
+    run.heap, run.contracts = nil, nil
     for index = 1, table.getn(run.stack) do run.stack[index].heapStarted, run.stack[index].heapFailures = nil, 0 end
     run.metrics.pending = false
     if run.metrics.restoreFailures > 0 then run.metrics.status = "Stopped; restoration failures: " .. run.metrics.restoreFailures

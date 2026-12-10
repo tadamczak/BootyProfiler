@@ -215,13 +215,14 @@ function P.Start(options)
         gcWindowMaxFrameGap = 0, gcWindowSlowFrames = 0, gcWindowInvalidFrames = 0,
         slowThreshold = 0.005, source = source, sourceName = sourceName, handle = handle, operations = handle and handle.operations or {},
         clock = "GetTime", clockResolution = "not verified in this client", coverage = source and "Selected " .. tostring(sourceName) .. " entry points; nested calls counted once." or "No selected-operation source; intercepted frame callbacks only.",
-        callbacksRequested = callbacksRequested, timingOnly = type(options)=="table" and options.timingOnly==true and not callbacksRequested,
+        callbacksRequested = callbacksRequested, safeCallbacks = type(options)~="table" or options.safeCallbacks~=false,
+        timingOnly = type(options)=="table" and options.timingOnly==true and not callbacksRequested,
         profileMetadata = handle and handle.metadata,
         callbackMemoryRequested = callbackMemoryRequested,
         allAddonsCoverage = callbacksRequested and "Intercepted frame OnEvent/OnUpdate callbacks, global Lua heap and sampled FPS/latency. This is not total addon CPU or causal FPS attribution."
             or "Global Lua heap and sampled FPS/latency. Start from All Addons to also intercept frame callbacks." }
     state.session, state.recording, state.error, state.listenerError = session, true, nil, nil
-    if session.timingOnly and handle and handle.metadata then
+    if handle and handle.metadata and handle.metadata.clock then
         session.clock,session.clockResolution,session.coverage=handle.metadata.clock,handle.metadata.clockResolution,handle.metadata.coverage
     end
     if not session.timingOnly and P.Health then session.health = P.Health.New() end
@@ -320,9 +321,10 @@ function P.Reset()
     local memory = state.session and state.session.callbackMemoryRequested
     local source = state.session and state.session.sourceName
     local timingOnly = state.session and state.session.timingOnly
+    local safeCallbacks = state.session and state.session.safeCallbacks
     P.Stop(); state.session, state.error = nil, nil
     state.lastHealthReport, state.healthReportError, state.healthReportChecked=nil,nil,true
-    if restart then return P.Start({ callbacks = callbacks, memory = memory, source = source, timingOnly = timingOnly }) end
+    if restart then return P.Start({ callbacks = callbacks, memory = memory, source = source, timingOnly = timingOnly, safeCallbacks = safeCallbacks }) end
     Notify(); return true
 end
 
@@ -383,7 +385,7 @@ function P.Export()
         captureError=session.captureError,
         capturedAt = session.capturedAt, capturedDate = session.capturedDate,
         clockResolution = session.clockResolution, coverage = session.coverage, allAddonsCoverage = session.allAddonsCoverage,
-        callbacksRequested = session.callbacksRequested, timingOnly = session.timingOnly,
+        callbacksRequested = session.callbacksRequested, safeCallbacks = session.safeCallbacks, timingOnly = session.timingOnly,
         callbackMemoryRequested = session.callbackMemoryRequested,
         startHeap = session.startHeap, endHeap = session.heap, minFps = session.minFps, maxFps = session.maxFps,
         fpsSamples = session.fpsSamples, averageFps = session.averageFps,
@@ -453,6 +455,17 @@ function P.Export()
         result.callbacks.captureOperationsTruncated = callbacks.operationsTruncated == true
         result.callbacks.exportOperationsTruncated = table.getn(ordered) > OPERATION_LIMIT
         result.callbacks.operationsTruncated = result.callbacks.captureOperationsTruncated or result.callbacks.exportOperationsTruncated
+        -- Memory ordering must not erase the CPU ranking or unsupported targets.
+        result.callbacks.timeOperations, result.callbacks.unmeasuredOperations = {}, {}
+        table.sort(ordered, CompareSelfTime)
+        for index = 1, math.min(OPERATION_LIMIT, table.getn(ordered)) do
+            table.insert(result.callbacks.timeOperations, CopyFields(ordered[index]))
+        end
+        for _, operation in ipairs(callbacks.operations or {}) do
+            if operation.instrumented == false and table.getn(result.callbacks.unmeasuredOperations) < OPERATION_LIMIT then
+                table.insert(result.callbacks.unmeasuredOperations, CopyFields(operation))
+            end
+        end
         local history = callbacks.history
         if history then
             result.callbacks.slowCalls = history.total

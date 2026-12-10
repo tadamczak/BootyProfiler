@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0-dev.9 — 2026-12-10
+
+- Attribute fixed-signature Booty operation heap growth without per-call packing; show unmeasured coverage and retain separate CPU and memory export rankings.
+- Health Check identifies the largest measured Booty heap-growth operation; grouped results retain unmeasured coverage.
+
 ## 1.1.0-dev.8 — 2026-12-06
 
 - Apply the profiler background fill through BootyLib.

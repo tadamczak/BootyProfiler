@@ -61,3 +61,32 @@ function Catalog.ReadTargets(id)
     return result
 end
 function Catalog.ReadDatabase(id) return RawDatabase(id) end
+-- Exact function identity from product-owned descriptors; no frame-name guesses.
+function Catalog.ReadCallbackContracts()
+    local contracts, failures, count = {}, 0, 0
+    for _, row in ipairs(Catalog.Enumerate()) do
+        if row.available then
+            local ok, descriptor = pcall(Catalog.ReadTargets, row.id)
+            if ok and type(descriptor) == "table" and type(descriptor.targets) == "table" then
+                for _, target in ipairs(descriptor.targets) do
+                    if count >= 512 then return contracts, failures, true end
+                    count = count + 1
+                    local read, callback = pcall(function()
+                        if target.kind == "function" then return target.owner[target.key] end
+                        if target.kind == "script" then return target.frame:GetScript(target.script) end
+                    end)
+                    if read and type(callback) == "function" then
+                        local old = contracts[callback]
+                        if old and old.owner ~= row.name then contracts[callback] = {ambiguous=true}
+                        elseif not old then
+                            local shape = target.parameters ~= nil and {parameters=target.parameters, results=target.results} or nil
+                            contracts[callback] = {owner=row.name, operation=target.name,
+                                shape=shape and {parameters=shape.parameters, results=shape.results, proven=true} or nil}
+                        end
+                    elseif not read then failures = failures + 1 end
+                end
+            else failures = failures + 1 end
+        end
+    end
+    return contracts, failures, false
+end

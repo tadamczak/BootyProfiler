@@ -57,6 +57,7 @@ function Diagnostics.Create(parent,options)
     view.controls={start=start,update=update,export=export,capture=capture,cancel=cancel,compare=compare,baseline=baseline,current=current,all=all,none=none}
     view.heading,view.status,view.note,view.summaryHeading=heading,status,note,summaryHeading
     local profileColumns={"Addon / operation","Calls","Self","Inclusive","Average self","Peak self"}
+    local memoryColumns={"Addon / operation","Calls","Self time","Heap growth","KiB / s","Coverage"}
     local databaseColumns={"Addon / collection","Baseline","Measurement","Change","Status"}
     local headers={}
     local function Source() return P.diagnosticsSource end
@@ -189,8 +190,12 @@ function Diagnostics.Create(parent,options)
         self:UpdateProfileValues();self:Sort()
     end
     function view:UpdateProfileValues()
+        local session=OwnSession()
+        local memory=session and session.profileMetadata and session.profileMetadata.memoryMeasured
+        self.memoryProfile=memory==true
         for _,group in ipairs(self.profileGroups or {}) do
             local calls,total,maximum,timed=0,0,0,0
+            local growth,samples,invalid,skipped=0,0,0,0
             for _,entry in ipairs(group.children) do
                 local op=entry.operation
                 entry.values[2]=op.count;entry.values[3]=op.time;entry.values[4]=op.inclusiveTime
@@ -200,10 +205,28 @@ function Diagnostics.Create(parent,options)
                 if (op.count or 0)>0 and op.inclusiveTimedCalls==0 then entry.values[4]=nil end
                 calls,total,timed=calls+(op.count or 0),total+(op.time or 0),timed+(op.timedCalls or 0)
                 maximum=math.max(maximum,op.maxTime or 0)
+                if memory then
+                    local measured=(op.heapSamples or 0)>0
+                    local missed=op.instrumented==false
+                    local bad=(op.heapInvalidSamples or 0)>0
+                    entry.values[2]=not missed and op.count or nil
+                    entry.values[4]=measured and op.heapRise or nil
+                    entry.values[5]=measured and session.elapsed>0 and op.heapRise/session.elapsed or nil
+                    entry.values[6]=missed and "Not measured" or bad and "Partial" or measured and "Measured" or "No calls"
+                    if missed then entry.values[3]=nil end
+                    growth=growth+(op.heapRise or 0);samples=samples+(op.heapSamples or 0)
+                    invalid=invalid+(op.heapInvalidSamples or 0);skipped=skipped+(missed and 1 or 0)
+                end
             end
             group.values[2],group.values[3],group.values[4]=calls,total,nil
             group.values[5],group.values[6]=timed>0 and total/timed or 0,maximum
             if calls>0 and timed==0 then group.values[3],group.values[5],group.values[6]=nil,nil,nil end
+            if memory then
+                group.values[4]=samples>0 and growth or nil
+                group.values[5]=samples>0 and session.elapsed>0 and growth/session.elapsed or nil
+                group.values[6]=(skipped>0 or invalid>0) and "Partial" or samples>0 and "Measured" or "No calls"
+                if skipped>0 then group.values[6]="Partial: "..skipped.." unmeasured" end
+            end
         end
     end
     function view:BuildDatabase()
@@ -275,6 +298,8 @@ function Diagnostics.Create(parent,options)
             if column==1 then text=(entry.group and (Expansion(entry)[entry.productId] and "- " or "+ ") or (profile or entry.child) and "    " or "")..(value or "Unavailable")
             elseif not profile and column==5 then text=entry.metric=="estimatedBytes" and (value=="complete" or value=="comparable") and "Estimated" or value or "Unavailable"
             elseif not profile and entry.metric=="estimatedBytes" then text=EstimatedSize(value,column==4)
+            elseif profile and self.memoryProfile and column==6 then text=value or "Not measured"
+            elseif profile and self.memoryProfile and column>=4 then text=type(value)=="number" and string.format("%.2f",value)..(column==4 and " KiB" or "") or "Not measured"
             elseif profile and column>=3 then text=entry.group and column==4 and "—" or Time(value)
             elseif not profile and column==4 then text=Signed(value) else text=Count(value) end
             if narrow and column>1 then text=columns[column]..": "..text end
@@ -282,7 +307,7 @@ function Diagnostics.Create(parent,options)
         end
     end
     function view:BindRows(width,top)
-        local profile=self.mode=="Profile Booty";local columns=profile and profileColumns or databaseColumns
+        local profile=self.mode=="Profile Booty";local columns=profile and (self.memoryProfile and memoryColumns or profileColumns) or databaseColumns
         local fractions=profile and {0.40,0.10,0.12,0.13,0.13,0.12} or {0.44,0.13,0.13,0.12,0.18}
         local narrow=width<640
         if profile then summaryHeading:Hide()
@@ -351,6 +376,9 @@ function Diagnostics.Create(parent,options)
         local metadata=session and session.profileMetadata
         local message=profile and (recording and session and "Recording selected operations. " or session and "Stopped. " or "Ready. ") or "Each addon row shows its total database size. Click + to show its collections. "
         if profile and metadata then message=message..(metadata.clock or "Clock unavailable")..(metadata.partial and " | Partial coverage" or " | Registered operations only") end
+        if profile and metadata and metadata.memoryMeasured then
+            message=message.." | Memory contracts: "..(metadata.memoryTargets or 0).."; not measured: "..(metadata.skippedTargets or 0)
+        end
         if self.databaseBusy then message="Measuring entries and estimated Lua size in bounded batches..." end
         status:SetText(self.notice or message)
     end
@@ -361,7 +389,10 @@ function Diagnostics.Create(parent,options)
         local source=Source();if not source then self.notice="Booty capture is unavailable.";self:RefreshControls();return false end
         local ok,reason=source.SetSelection(self:GetSelected())
         if ok==false then self.notice=reason;self:RefreshControls();return false end
-        P.Enable(true);ok,reason=P.Start({source="Booty Diagnostics",callbacks=false,timingOnly=true})
+        local memory=type(source.SetMemory)=="function"
+        if memory then ok,reason=source.SetMemory(true);if not ok then self.notice=reason;self:RefreshControls();return false end end
+        P.Enable(true);ok,reason=P.Start({source="Booty Diagnostics",callbacks=false,timingOnly=not memory})
+        if ok and memory then self.sortColumn,self.descending=4,true end
         self.notice=reason;self:BuildProfile();self:RefreshControls();self:Layout();return ok
     end
     function view:Stop() if not OwnSession() then return false end;local ok=P.Stop();self.notice=not ok and P.GetState().error or nil;self:BuildProfile();self:RefreshControls();self:Layout();return ok end
@@ -401,7 +432,7 @@ function Diagnostics.Create(parent,options)
         if self.mode~=mode and self.databaseBusy then self:Cancel() end
         self.mode=mode;self.sortColumn=1;self.descending=false;self.page=1;self.notice=nil
         heading:SetText(mode)
-        note:SetText(mode=="Profile Booty" and "Select addons, then Start and Stop. Self time excludes nested selected entry points; inclusive times overlap. Registered Lua work only."
+        note:SetText(mode=="Profile Booty" and "Select addons, then Start and Stop. Sorted by observed heap growth; self metrics exclude nested selected operations. Not measured is not zero. Shared heap changes do not prove total allocation or GC duration."
             or "Addon rows show total database sizes. Click + for collection details. Estimates use ~ B/KB/MB, not disk usage or RAM. Collections overlap. Up to 8 reports are retained.")
         if mode=="Profile Booty" then self:RefreshCatalog();self:BuildProfile() else self:BuildDatabase() end
         self:RefreshControls()
@@ -410,7 +441,7 @@ function Diagnostics.Create(parent,options)
         if not frame:IsVisible() then return end
         if self.mode=="Profile Booty" then
             self:UpdateProfileValues();self:RefreshControls()
-            for _,row in ipairs(self.rows) do if row:IsShown() and row.entry then self:PaintRow(row,row.entry,profileColumns,(self.lastTableWidth or 640)<640) end end
+            for _,row in ipairs(self.rows) do if row:IsShown() and row.entry then self:PaintRow(row,row.entry,self.memoryProfile and memoryColumns or profileColumns,(self.lastTableWidth or 640)<640) end end
         end
     end
     function view:Layout(width,height)

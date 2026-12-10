@@ -51,6 +51,7 @@ local function WriteTarget(record, callback)
 end
 local function SameTarget(record, target)
     return type(target) == "table" and record.kind == target.kind and record.targetName == target.name and
+        record.parameters == target.parameters and record.results == target.results and
         (record.kind == "function" and record.owner == target.owner and record.key == target.key or
             record.kind == "script" and record.frame == target.frame and record.script == target.script)
 end
@@ -75,10 +76,44 @@ local function SelectClock(metadata)
     return nil
 end
 local function Begin(run)
+    if run.depth >= STACK_LIMIT then
+        run.metadata.depthSkipped, run.metadata.partial = run.metadata.depthSkipped + 1, true
+        run.stack[run.depth].heapInvalid, run.stack[run.depth].childrenInvalid = true, true
+        return nil
+    end
     run.depth = run.depth + 1
     local slot = run.stack[run.depth]
     slot.children, slot.childrenInvalid, slot.started = 0, false, ReadClock(run)
+    if run.memory then
+        slot.heapChildren, slot.heapInvalid = 0, false
+        local ok, value = pcall(run.heap)
+        slot.heapStarted = ok and Finite(value) and value >= 0 and value or nil
+        if not slot.heapStarted then run.metadata.heapReadFailures = run.metadata.heapReadFailures + 1 end
+    end
     return slot
+end
+local function FinishMemory(run, record, slot)
+    if not run.active or not run.memory or not slot then return end
+    local ok, value = pcall(run.heap)
+    local ended = ok and Finite(value) and value >= 0 and value or nil
+    local operation, metadata = record.operation, run.metadata
+    if not ended then metadata.heapReadFailures = metadata.heapReadFailures + 1 end
+    local delta = ended and slot.heapStarted and ended - slot.heapStarted or nil
+    local parent = run.stack[run.depth - 1]
+    if delta and delta >= 0 and not slot.heapInvalid and delta >= slot.heapChildren then
+        local own = delta - slot.heapChildren
+        operation.heapSamples = operation.heapSamples + 1
+        operation.heapRise = operation.heapRise + own
+        operation.inclusiveHeapRise = operation.inclusiveHeapRise + delta
+        operation.heapPeak = math.max(operation.heapPeak, own)
+        if parent then parent.heapChildren = parent.heapChildren + delta end
+    else
+        operation.heapInvalidSamples = operation.heapInvalidSamples + 1
+        metadata.partial = true
+        if delta and delta < 0 then operation.heapDropCalls = operation.heapDropCalls + 1 end
+        if parent then parent.heapInvalid = true end
+    end
+    slot.heapStarted = nil
 end
 local function Finish(run, record, slot, ended, success)
     if not run.active then return end
@@ -130,6 +165,10 @@ local function Rethrow(failure)
     -- Some modified clients report error() without throwing.
     StockAssert(false, failure)
 end
+local function FinishFixed(run, record, slot, success)
+    FinishMemory(run, record, slot)
+    Finish(run, record, slot, ReadClock(run), success)
+end
 local function FinishValues(run, record, slot, ...)
     -- Preserve mutations made by the callback, not by clocks or observers.
     local outThis, outEvent = this, event
@@ -157,7 +196,7 @@ local function Wrapper(record)
     end
 end
 local function Cleanup(run)
-    run.active, run.clock, run.observer = false, nil, nil
+    run.active, run.clock, run.observer, run.heap = false, nil, nil, nil
     local metadata = run.metadata
     for _, record in ipairs(run.records) do
         if record.attempted then
@@ -206,7 +245,8 @@ local function Targets(run, id, descriptor)
         if type(target) ~= "table" or type(target.name) ~= "string" or target.name == "" or string.len(target.name) > 160 then
             return false, "Invalid timing target in " .. id
         end
-        local record = {kind = target.kind, targetName = target.name, name = productName .. " / " .. target.name, run = run}
+        local record = {kind = target.kind, targetName = target.name, name = productName .. " / " .. target.name, run = run,
+            parameters = target.parameters, results = target.results}
         if run.handle.operations[record.name] then return false, "Duplicate timing target name: " .. record.name end
         if target.kind == "function" and type(target.owner) == "table" and type(target.key) == "string" and target.key ~= "" then
             record.owner, record.key = target.owner, target.key
@@ -223,7 +263,23 @@ local function Targets(run, id, descriptor)
         if record.kind == "function" then record.originalRaw = rawget(record.owner, record.key) end
         record.operation = {productId = id, productName = productName, operation = target.name, count = 0, time = 0,
             maxTime = 0, failures = 0, timedCalls = 0, inclusiveTime = 0, inclusiveTimedCalls = 0, maxInclusiveTime = 0, slowCalls = 0}
-        record.wrapper = Wrapper(record)
+        if run.memory then
+            local shape = target.parameters ~= nil and {parameters=target.parameters, results=target.results} or nil
+            if shape then shape = {parameters = shape.parameters, results = shape.results, proven = true}
+            elseif P.FunctionSource then local _, _, _, inferred = P.FunctionSource.Get(original, true); shape = inferred end
+            local factory = P.Core.ProfilingCallService and P.Core.ProfilingCallService.Factory(shape)
+            record.operation.memorySupported = factory ~= nil
+            record.operation.heapSamples, record.operation.heapInvalidSamples = 0, 0
+            record.operation.heapRise, record.operation.inclusiveHeapRise, record.operation.heapPeak, record.operation.heapDropCalls = 0, 0, 0, 0
+            if factory then
+                record.wrapper = factory(record, Begin, FinishFixed)
+                run.metadata.memoryTargets = run.metadata.memoryTargets + 1
+            else
+                record.operation.measurementReason = "Not measured: fixed call signature unavailable."
+                run.metadata.skippedTargets, run.metadata.partial = run.metadata.skippedTargets + 1, true
+            end
+        else record.wrapper = Wrapper(record) end
+        record.operation.instrumented = record.wrapper ~= nil
         run.handle.operations[record.name] = record.operation
         run.records[table.getn(run.records) + 1] = record
     end
@@ -232,7 +288,12 @@ end
 
 function Capture.Create(options)
     if type(options) ~= "table" or type(options.resolve) ~= "function" then error("Booty capture requires a target resolver.") end
-    local selected, source = {}, {}
+    local selected, source, memory = {}, {}, false
+    function source.SetMemory(enabled)
+        if active then return false, "Stop recording before changing measurement mode." end
+        memory = enabled == true
+        return true
+    end
     function source.SetSelection(values)
         if active then return false, "Stop recording before changing selected products." end
         local count = ArrayLength(values, PRODUCT_LIMIT)
@@ -254,13 +315,20 @@ function Capture.Create(options)
         local metadata = {coverage = COVERAGE, clockResolution = "Not verified in this client; zero and invalid durations are reported.",
             clockReadFailures = 0, clockProbeFailures = 0, timingFailures = 0, observerFailures = 0, depthSkipped = 0,
             restoreFailures = 0, restoredTargets = 0, replacedTargets = 0, hookedTargets = 0, partial = false,
-            memoryMeasured = false, restored = false, restorationBlocked = false,
+            memoryMeasured = memory, memoryTargets = 0, skippedTargets = 0, heapReadFailures = 0, restored = false, restorationBlocked = false,
             selectedProducts = CopySelection(selected), products = {}, endProducts = {}}
         local clock, scale = SelectClock(metadata)
         if not clock then return nil, "Booty profiling clock is unavailable." end
+        if memory then
+            if type(gcinfo) ~= "function" then return nil, "Shared Lua heap measurement is unavailable." end
+            local ok, value = pcall(gcinfo)
+            if not ok or not Finite(value) or value < 0 then return nil, "Shared Lua heap reading failed." end
+            metadata.coverage = "Registered Booty operations with fixed call contracts. Memory is observed shared-heap growth in KiB, not retained addon RAM or gross allocations. Self growth excludes measured children. Heap-drop and invalid nested windows are excluded; collections hidden by net growth may remain undetected. Unmeasured targets are not zero-cost."
+        end
         local handle = {operations = {}, metadata = metadata}
         local run = {handle = handle, metadata = metadata, records = {}, products = {}, stack = {}, depth = 0,
-            resolve = options.resolve, clock = clock, scale = scale, observer = observer, active = false, source = source}
+            resolve = options.resolve, clock = clock, scale = scale, observer = observer, active = false, source = source,
+            memory = memory, heap = memory and gcinfo or nil}
         for index = 1, STACK_LIMIT do run.stack[index] = {children = 0, childrenInvalid = false} end
         for _, id in ipairs(selected) do
             local descriptor, failure = Resolve(run, id)
@@ -270,8 +338,10 @@ function Capture.Create(options)
             local valid, reason = Targets(run, id, descriptor)
             if not valid then Cleanup(run); return nil, reason end
         end
+        if memory and metadata.memoryTargets == 0 then Cleanup(run); return nil, "No targets have a safe memory measurement contract. Update the selected addons." end
         active = run
         for _, record in ipairs(run.records) do
+          if record.wrapper then
             record.attempted = true
             local written, failure = pcall(WriteTarget, record, record.wrapper)
             local read, current = pcall(ReadTarget, record)
@@ -281,6 +351,7 @@ function Capture.Create(options)
                 return nil, tostring(not written and failure or "Booty timing target installation could not be verified.")
             end
             metadata.hookedTargets = metadata.hookedTargets + 1
+          end
         end
         run.active, handle.capture = true, run
         return handle
@@ -323,7 +394,7 @@ function Capture.Create(options)
     end
     function source.capabilities()
         return {available = not restorationBlocked, restorationBlocked = restorationBlocked == true,
-            memoryMeasured = false, coverage = COVERAGE, selectedProductCount = table.getn(selected),
+            memoryMeasured = memory, coverage = active and active.metadata.coverage or COVERAGE, selectedProductCount = table.getn(selected),
             targetCount = active and active.source == source and active.metadata.hookedTargets or nil}
     end
     return source

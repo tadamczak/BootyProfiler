@@ -280,9 +280,11 @@ function Report.Build(session, completed)
         end
         local unknownText = total and total > 0 and unknown > 0 and Format(math.min(100, unknown / total * 100), "% of measured script time has no identified addon.") or nil
         local unsupported, calls = Count(callbacks.heapUnsupportedCalls), Count(callbacks.totalCalls)
-        if unknownText or unsupported > 0 or callbacks.truncated or callbacks.operationsTruncated or callbacks.exportOperationsTruncated or callbacks.captureOperationsTruncated then
+        if unknownText or unsupported > 0 or Count(callbacks.unmeasuredTargets) > 0 or Count(callbacks.contractFailures) > 0 or callbacks.contractsTruncated or callbacks.truncated or callbacks.operationsTruncated or callbacks.exportOperationsTruncated or callbacks.captureOperationsTruncated then
             report.partial = true
             local evidence = unknownText or "The callback ranking has incomplete coverage."
+            if Count(callbacks.unmeasuredTargets)>0 then evidence=evidence.." "..Count(callbacks.unmeasuredTargets).." callback targets were not instrumented; their cost is unknown." end
+            if Count(callbacks.contractFailures)>0 then evidence=evidence.." "..Count(callbacks.contractFailures).." product contract reads failed." end
             if session.callbackMemoryRequested and unsupported > 0 then evidence = evidence .. " " .. unsupported .. " of " .. calls .. " calls have no valid callback heap measurement." end
             Add(report, "coverage", "Partial callback coverage", evidence,
                 "Some measured work has no identified addon or memory reading. Callback memory is shared-memory change during a call, not that addon's retained RAM.",
@@ -305,6 +307,30 @@ function Report.Build(session, completed)
         Add(report, "booty-clock", "Booty time below clock precision", operationCalls .. " selected Booty calls were recorded without a positive elapsed reading.",
             "The calls were counted without a positive duration. These readings cannot distinguish tiny calls from missing timing.",
             "Check Calls for frequently repeated Booty actions. Use recorded frame pauses to investigate freezes rather than ranking these calls by zero duration.", 1)
+    end
+    local metadata=type(session.profileMetadata)=="table" and session.profileMetadata or nil
+    if metadata and metadata.memoryMeasured then
+        local highest,highestName,highestGrowth,visited=nil,nil,0,0
+        for name,operation in pairs(type(session.operations)=="table" and session.operations or {}) do
+            if visited>=512 then report.partial=true;break end
+            visited=visited+1
+            if type(operation)=="table" and operation.instrumented~=false and Count(operation.heapSamples)>0 then
+                local growth=Number(operation.heapRise) or 0
+                if growth>highestGrowth then highest,highestName,highestGrowth=operation,Text(operation.name,160) or Text(name,160),growth end
+            end
+        end
+        if highest then
+            Add(report,"booty-allocation","Largest observed Booty heap growth",
+                (highestName or "Registered operation")..": "..Format(highestGrowth," KiB")..(elapsed>0 and " ("..Format(highestGrowth/elapsed," KiB/s")..")" or "").." across "..Count(highest.heapSamples).." valid calls.",
+                "This operation has the largest measured self heap growth among selected entry points. Nested measured work is excluded; unmeasured callees remain included. This does not prove a leak or the cause of a frame pause.",
+                "Expand this operation in Profile Booty and save the report. Compare the same activity with recording stopped, then inspect this entry point and its unmeasured callees.",1)
+        end
+        if metadata.partial or Count(metadata.skippedTargets)>0 or Count(metadata.heapReadFailures)>0 then
+            report.partial=true
+            Add(report,"booty-coverage","Partial Booty operation coverage",Count(metadata.skippedTargets).." registered targets were not measured; invalid or heap-drop windows are excluded.",
+                "An unmeasured target is not zero cost. Collection hidden by a positive net heap change can remain undetected.",
+                "Inspect the Coverage column before drawing conclusions. Update missing product contracts and compare captures with the same selection.",1)
+        end
     end
     if report.partial then report.coverage = report.coverage .. " Some detailed records or addon names are missing; overall scan counters remain usable." end
     if report.status == "Stable" and table.getn(report.findings) == 0 then

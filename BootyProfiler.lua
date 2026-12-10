@@ -25,7 +25,7 @@ function Product.GetProfilingTargets()
     local D=BootyLib.Diagnostics
     if not D or not D.CreateProfilingDescriptor then return nil,"Update BootyLib to use explicit Booty profiling." end
     local descriptor=D.CreateProfilingDescriptor(P.version,"Profiler sampling and visible results controllers. Includes diagnostic UI work; observer overhead is not isolated.")
-    D.AddProfilingFunction(descriptor,P,"Sample","Recording sample")
+    D.AddProfilingFunction(descriptor,P,"Sample","Recording sample", false, 0, 0)
     local index=0
     for _,controller in pairs(controllers) do
         index=index+1

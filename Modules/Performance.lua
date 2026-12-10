@@ -518,7 +518,7 @@ function Performance.Create(parent,options)
         local available=activity and table.getn(callbacks.addons or emptyEntries) or table.getn(native)
         if not AddSection("memory",available) then return end
         if activity then
-            if (callbacks.heapUnsupportedCalls or 0)>0 then AddItem("message","Memory coverage is partial. * marks totals with unmeasured calls.") end
+            if (callbacks.heapUnsupportedCalls or 0)>0 or (callbacks.unmeasuredTargets or 0)>0 then AddItem("message","Memory coverage is partial. Unmeasured callbacks are not zero-cost. Use Profile Booty for declared product operations.") end
             local entries=self.memoryEntries
             local frozen=state.recording and self.snapshots[self.tab..":memoryActivity"]
             if not frozen then
@@ -801,6 +801,11 @@ function Performance.Create(parent,options)
             self:BuildMemoryItems(session)
             if session.callbacks then
                 local callbacks=session.callbacks
+                if (callbacks.unmeasuredTargets or 0)>0 then
+                    AddItem("message","Partial capture: "..callbacks.unmeasuredTargets.." callback targets were not measured. Their signatures could not be verified; allocating fallback wrappers were not installed. Use Profile Booty for declared operations.")
+                elseif callbacks.safeCallbacks==false and (callbacks.genericCalls or 0)>0 then
+                    AddItem("message","Legacy capture includes allocating generic wrappers. Its heap growth includes profiler overhead.")
+                end
                 self:BuildCallbackItems(callbacks,session)
             else
                 AddItem("message","Callbacks were not recorded. Start from All Addons to measure frame scripts.")
@@ -947,16 +952,16 @@ function Performance.Create(parent,options)
         elseif item.kind=="memoryActivity" or schema==tables.callbackMemory then
             local data=item.operation
             local measured=(data.heapSamples or 0)>0
-            local partial=(data.heapUnsupportedCalls or 0)>0
+            local partial=(data.heapUnsupportedCalls or 0)>0 or (data.unmeasuredTargets or 0)>0 or data.instrumented==false
             local suffix=partial and " *" or ""
             local unavailable=partial and "Not measured" or "-"
-            SetValue(row,1,data.calls or 0);SetValue(row,2,measured and Memory(data.heapRise)..suffix or unavailable)
+            SetValue(row,1,data.instrumented==false and "Not measured" or data.calls or 0);SetValue(row,2,measured and Memory(data.heapRise)..suffix or unavailable)
             SetValue(row,3,measured and SignedMemory(data.heapDelta)..suffix or unavailable);SetValue(row,4,measured and Memory(data.heapPeak)..suffix or unavailable)
-            if schema==tables.callbackMemory then SetValue(row,5,data.failures or 0) end
+            if schema==tables.callbackMemory then SetValue(row,5,data.instrumented==false and "Not measured" or data.failures or 0) end
         elseif item.kind=="callback" or item.kind=="callbackDetail" or item.kind=="family" then
             local data=item.operation
-            local measured=data.timedCalls~=0
-            SetValue(row,1,data.calls or 0);SetValue(row,2,measured and Duration(data.selfTime) or "Unavailable");SetValue(row,3,measured and Duration(data.time) or "Unavailable")
+            local measured=data.instrumented~=false and data.timedCalls~=0
+            SetValue(row,1,data.instrumented==false and "Not measured" or data.calls or 0);SetValue(row,2,measured and Duration(data.selfTime) or "Unavailable");SetValue(row,3,measured and Duration(data.time) or "Unavailable")
             SetValue(row,4,measured and Duration(data.peak) or "Unavailable");SetValue(row,5,data.failures or 0)
         elseif item.kind=="callbackSlow" then
             local data=item.operation
@@ -1217,7 +1222,7 @@ function Performance.Create(parent,options)
         if page.enableButton then UI.AttachTooltip(page.enableButton,"Enable / Disable BootyProfiler","Changes whether the client loads BootyProfiler. Requires a UI reload; disabling stops its measurements first.") end
         UI.AttachTooltip(page.startButton,"Start / Stop recording","Start records the chosen profile. Profile Booty measures selected Booty operations; Profile All also intercepts frame callbacks. Switching views does not restart a capture.")
         UI.AttachTooltip(page.advancedButton,"Advanced Profiler","Choose a callback profile or login analysis. Selecting a view does not start recording.")
-        UI.AttachTooltip(page.diagnosticsButton,"Booty Diagnostics","Choose Booty addons for explicit operation timings, or count database entries and compare requested measurements. No RAM or disk scans.")
+        UI.AttachTooltip(page.diagnosticsButton,"Booty Diagnostics","Choose Booty addons to measure registered operation time and heap growth, or inspect database entry counts. Unmeasured work is identified separately.")
         UI.AttachTooltip(page.monitorButton,"Live Monitor","Lightweight current readings, once per second while its window is visible. Independent of advanced captures; no report is saved.")
         UI.AttachTooltip(page.healthButton,"Health Check","Diagnosis and tips from the last completed scan. This view starts no measurement.")
         UI.AttachTooltip(page.refreshButton,"Update ranking","Show newly recorded rows, update recent-call lists and sort by current totals. During recording, rows stay in place until you click this button.")
