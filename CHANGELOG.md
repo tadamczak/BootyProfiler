@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.13 — 2026-12-11
+
+- Withdraw native menu interception after recurring client menu errors. Profile Booty leaves menu functions untouched and explicitly reports this coverage as unavailable; saved reports remain readable.
+
 ## 1.1.0-dev.12 — 2026-12-11
 
 - Preserve nil argument slots and trailing return values in shared menu timing, including Luna's explicit dropdown frame and cursor anchor.

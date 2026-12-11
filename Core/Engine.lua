@@ -240,9 +240,11 @@ function P.Start(options)
     elseif callbacksRequested then
         session.allAddonsCoverage = "Frame callback profiling is unavailable in this BootyProfiler version. Global Lua heap and sampled FPS/latency only."
     end
-    if sourceName=="Booty Diagnostics" and P.Services and P.Services.UnitMenuTiming then
-        local started,result,reason=pcall(P.Services.UnitMenuTiming.Start,session)
-        if not started or result==false then P.Fail(started and reason or result);return false,state.error end
+    if sourceName=="Booty Diagnostics" then
+        -- Native acceptance failed in dev.11/12. Do not intercept shared menu
+        -- globals until client call semantics have been established independently.
+        session.unitMenus={available=false,partial=true,suspended=true,targets={},slowCalls={},
+            reason="Native menu timing is suspended after a client compatibility failure. Menu functions are not intercepted."}
     end
     local running, runtimeError = pcall(P.Runtime.SetRunning, true)
     if not running then P.Fail(runtimeError); return false, state.error end
@@ -257,11 +259,6 @@ function P.Stop()
     -- releasing their wrappers/scopes. Freeze the capture before teardown.
     state.recording = false
     local runtimeStopped, runtimeError = pcall(P.Runtime.SetRunning, false)
-    local menusStopped,menuError=true,nil
-    if session.unitMenus and P.Services and P.Services.UnitMenuTiming then
-        menusStopped,menuError=pcall(P.Services.UnitMenuTiming.Stop,session)
-        if menusStopped and menuError==false then menusStopped,menuError=false,"Unit menu hooks could not be restored; reload the UI." end
-    end
     local callbacksStopped, callbackError = true, nil
     if session.callbacksRequested and P.Callbacks then
         callbacksStopped, callbackError = pcall(P.Callbacks.Stop, session)
@@ -287,7 +284,6 @@ function P.Stop()
     if not ok then state.error = tostring(failure) end
     if not callbacksStopped then state.error = tostring(callbackError) end
     if not runtimeStopped then state.error = tostring(runtimeError) end
-    if not menusStopped then state.error=tostring(menuError) end
     session.captureError = session.captureError or state.error
     if not session.timingOnly and P.HealthReport then
         local built, report = pcall(P.HealthReport.Build, session)
@@ -296,7 +292,7 @@ function P.Stop()
         elseif not built then state.healthReportError=tostring(report) end
     end
     Notify()
-    return ok and callbacksStopped and runtimeStopped and menusStopped
+    return ok and callbacksStopped and runtimeStopped
 end
 
 function P.Fail(message)

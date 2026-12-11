@@ -2,7 +2,7 @@
 ## Title: BootyProfiler
 ## Notes: On-demand profiling, live monitoring and login analysis. Standalone or integrated with Booty Suite.
 ## Author: Bootybaker
-## Version: 1.1.0-dev.12
+## Version: 1.1.0-dev.13
 ## Dependencies: BootyLib
 ## SavedVariables: BootyProfilerDB
 ## LoadWith: AddOnOrganizer, AnimationGroup, Atlas-CFM, Auctioneer, AuctionLink, BetterCharacterStats, BigWigs
@@ -29,7 +29,6 @@ Core\Settings.lua
 Core\ProductCapture.lua
 Core\DiagnosticsCatalog.lua
 Core\BootyCapture.lua
-Services\UnitMenuTimingService.lua
 Services\DatabaseStatisticsService.lua
 Services\ProfilerResultsService.lua
 Services\ProfilerAddonService.lua
