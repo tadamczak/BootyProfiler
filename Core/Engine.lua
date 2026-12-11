@@ -399,7 +399,8 @@ function P.Export()
         result.health = { code = session.health.code, status = session.health.status,
             reason = session.health.reason, severity = session.health.severity, ready = session.health.ready }
     end
-    local operationLimit=session.timingOnly and 512 or OPERATION_LIMIT
+    local scopedMemory=session.profileMetadata and session.profileMetadata.memoryMeasured==true
+    local operationLimit=(session.timingOnly or scopedMemory) and 512 or OPERATION_LIMIT
     for name, operation in pairs(session.operations) do
         if table.getn(result.operations) < operationLimit then local copy = CopyFields(operation); copy.name = name; table.insert(result.operations, copy)
         else result.operationsTruncated = true end

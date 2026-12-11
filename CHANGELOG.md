@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.10 — 2026-12-11
+
+- Preserve all selected Profile Booty operation rows (up to 512) when memory measurement is enabled.
+
 ## 1.1.0-dev.9 — 2026-12-10
 
 - Attribute fixed-signature Booty operation heap growth without per-call packing; show unmeasured coverage and retain separate CPU and memory export rankings.
