@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.12 — 2026-12-11
+
+- Preserve nil argument slots and trailing return values in shared menu timing, including Luna's explicit dropdown frame and cursor anchor.
+
 ## 1.1.0-dev.11 — 2026-12-11
 
 - Trace shared native dropdown phases during Profile Booty; retain the longest calls in Export and identify slow boundaries in Health Check. Stop restores owned hooks.

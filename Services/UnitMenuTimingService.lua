@@ -11,9 +11,12 @@ local function Factory()
     if type(compiler) ~= "function" then return nil end
     local code = [[
 return function(record, begin, finish)
-    local function unpackValues(values)
-        if string.find(_VERSION or "", "^Lua 5%.0") then return unpack(values) end
-        return (unpack or table.unpack)(values, 1, values.n)
+    local function unpackValues(values,index)
+        index=index or 1
+        -- Native menu calls contain nil before the frame and cursor anchor.
+        -- Counted slots must not depend on the client's unpack/getn semantics.
+        if index>values.n then return end
+        return values[index],unpackValues(values,index+1)
     end
     local function completed(slot, ...)
         local g0,g1,g2,g3,g4,g5,g6,g7,g8,g9,g10=this,event,arg1,arg2,arg3,arg4,arg5,arg6,arg7,arg8,arg9
