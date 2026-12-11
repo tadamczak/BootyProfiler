@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0-dev.11 — 2026-12-11
+
+- Trace shared native dropdown phases during Profile Booty; retain the longest calls in Export and identify slow boundaries in Health Check. Stop restores owned hooks.
+
 ## 1.1.0-dev.10 — 2026-12-11
 
 - Preserve all selected Profile Booty operation rows (up to 512) when memory measurement is enabled.

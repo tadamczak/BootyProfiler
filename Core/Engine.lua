@@ -240,6 +240,10 @@ function P.Start(options)
     elseif callbacksRequested then
         session.allAddonsCoverage = "Frame callback profiling is unavailable in this BootyProfiler version. Global Lua heap and sampled FPS/latency only."
     end
+    if sourceName=="Booty Diagnostics" and P.Services and P.Services.UnitMenuTiming then
+        local started,result,reason=pcall(P.Services.UnitMenuTiming.Start,session)
+        if not started or result==false then P.Fail(started and reason or result);return false,state.error end
+    end
     local running, runtimeError = pcall(P.Runtime.SetRunning, true)
     if not running then P.Fail(runtimeError); return false, state.error end
     Notify()
@@ -253,6 +257,11 @@ function P.Stop()
     -- releasing their wrappers/scopes. Freeze the capture before teardown.
     state.recording = false
     local runtimeStopped, runtimeError = pcall(P.Runtime.SetRunning, false)
+    local menusStopped,menuError=true,nil
+    if session.unitMenus and P.Services and P.Services.UnitMenuTiming then
+        menusStopped,menuError=pcall(P.Services.UnitMenuTiming.Stop,session)
+        if menusStopped and menuError==false then menusStopped,menuError=false,"Unit menu hooks could not be restored; reload the UI." end
+    end
     local callbacksStopped, callbackError = true, nil
     if session.callbacksRequested and P.Callbacks then
         callbacksStopped, callbackError = pcall(P.Callbacks.Stop, session)
@@ -278,6 +287,7 @@ function P.Stop()
     if not ok then state.error = tostring(failure) end
     if not callbacksStopped then state.error = tostring(callbackError) end
     if not runtimeStopped then state.error = tostring(runtimeError) end
+    if not menusStopped then state.error=tostring(menuError) end
     session.captureError = session.captureError or state.error
     if not session.timingOnly and P.HealthReport then
         local built, report = pcall(P.HealthReport.Build, session)
@@ -286,7 +296,7 @@ function P.Stop()
         elseif not built then state.healthReportError=tostring(report) end
     end
     Notify()
-    return ok and callbacksStopped and runtimeStopped
+    return ok and callbacksStopped and runtimeStopped and menusStopped
 end
 
 function P.Fail(message)
@@ -417,6 +427,16 @@ function P.Export()
         for index = 1, session.frameGaps.history.count do table.insert(result.frameGaps.history, CopyFields(P.HistoryEntry(session.frameGaps.history, index))) end
     end
     if session.capabilities then result.capabilities = CopyFields(session.capabilities) end
+    if session.unitMenus then
+        result.unitMenus=CopyFields(session.unitMenus)
+        result.unitMenus.targets,result.unitMenus.slowCalls={},{}
+        for index=1,math.min(7,table.getn(session.unitMenus.targets or {})) do
+            table.insert(result.unitMenus.targets,CopyFields(session.unitMenus.targets[index]))
+        end
+        for index=1,math.min(32,table.getn(session.unitMenus.slowCalls or {})) do
+            table.insert(result.unitMenus.slowCalls,CopyFields(session.unitMenus.slowCalls[index]))
+        end
+    end
     if type(session.profileMetadata) == "table" then
         -- Capture state is durable evidence; target frames, owners and wrappers
         -- stay transient. CopyFields retains scalar fields only.

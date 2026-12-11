@@ -332,6 +332,27 @@ function Report.Build(session, completed)
                 "Inspect the Coverage column before drawing conclusions. Update missing product contracts and compare captures with the same selection.",1)
         end
     end
+    local menus=type(session.unitMenus)=="table" and session.unitMenus or nil
+    if menus then
+        local longest,own=nil,0
+        for index=1,math.min(32,table.getn(menus.slowCalls or {})) do
+            local call=menus.slowCalls[index]
+            if type(call)=="table" and Valid(call.selfTime) and call.selfTime>own then longest,own=call,call.selfTime end
+        end
+        if longest and own>=0.050 then
+            local name=Text(longest.name,96) or "Native menu boundary"
+            Add(report,"unit-menu","Slow menu opening boundary",name..": "..Format(own*1000," ms own time")..", "..Format(Number(longest.elapsed) and longest.elapsed*1000," ms inclusive")..", at "..Format(Number(longest.at)," s")..".",
+                "Time was spent inside this shared menu call. Measured child phases are subtracted; other hooks, native work, interruptions and GC remain inside it. This does not identify a guilty addon.",
+                "Export this capture after Stop. The unitMenus trace retains the longest calls and their nested phases; match the reported lag to this time before changing code.",3)
+            Outcome(report,"unit-menu","Menu stall recorded",name.." recorded "..Format(own*1000," ms own time").." while opening or updating a native dropdown.",3)
+        end
+        if menus.partial or menus.available==false or Count(menus.restoreFailures)>0 then
+            report.partial=true
+            Add(report,"unit-menu-coverage","Partial menu timing",Text(menus.reason,160) or "Some menu functions, clock readings or hook restoration were unavailable or changed.",
+                "Only named shared dropdown boundaries are measured. Work before entering them and frame rendering are outside this trace. GetTime can remain unchanged within a frame.",
+                Count(menus.restoreFailures)>0 and "Reload the UI before recording again." or "Inspect unitMenus coverage, clock and restoration fields in the exported capture; absence of a timed stall does not clear this path.",1)
+        end
+    end
     if report.partial then report.coverage = report.coverage .. " Some detailed records or addon names are missing; overall scan counters remain usable." end
     if report.status == "Stable" and table.getn(report.findings) == 0 then
         Add(report, "stable", "Stable readings", "No 100 ms pause, persistent low FPS, high latency or memory-pressure condition was observed.",
